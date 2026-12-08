@@ -75,6 +75,7 @@ test("snapshot-only presentation registers only read-only account status surface
     apply(ctx);
     assert.deepEqual([...routes.keys()].sort(), ["runtime", "settings"]);
     assert.deepEqual([...pages.keys()].sort(), ["runtime", "settings"]);
+    assert.equal(pages.get("settings").icon, "host:hierarchy");
     assert.deepEqual(pages.get("settings").headerActions, []);
     assert.deepEqual([...commands.keys()], []);
     const projection = projections.at(-1);
