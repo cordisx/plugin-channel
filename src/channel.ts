@@ -141,7 +141,7 @@ export const presentation = {
 } satisfies CordisXPluginPresentation;
 
 const pages = [
-  ["settings", "route.settings", "host:layers"],
+  ["settings", "route.settings", "host:hierarchy"],
   ["create", "route.create", "host:new"],
   ["policy", "policy.configure", "host:settings"],
   ["configuration", "route.configuration", "host:settings"],
