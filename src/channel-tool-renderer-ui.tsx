@@ -1,13 +1,14 @@
-import { useState } from "cordisx/react";
+import { useId, useState } from "cordisx/react";
 import { Icon, StatusBadge } from "cordisx/ui";
 import { copy, type CopyKey } from "./locales.js";
 import styles from "./channel.css?inline";
-import type { ChannelDeliveryStatus, ChannelToolRenderData } from "./channel-tool-matcher.js";
+import type { ChannelDeliveryStatus, ChannelToolRenderData, ChannelToolTargetItem } from "./channel-tool-matcher.js";
 import type { ToolRendererProps } from "./conversations-tool-renderers.js";
 
 declare const __CORDISX_GRAPH_STYLES__: boolean | undefined;
 
-const MAX_VISIBLE_BATCH_ITEMS = 6;
+const MAX_COLLAPSED_BATCH_TARGETS = 4;
+const OPAQUE_CHANNEL_ID_RE = /^(?:oc|ou|om|on|cli)_[a-z0-9]{8,}$/i;
 
 // Official Feishu/Lark open-platform vector brand mark (transparent viewBox 0 0 16 16).
 const FEISHU_LOGO_PATHS = [
@@ -25,6 +26,10 @@ const FEISHU_LOGO_PATHS = [
   },
 ] as const;
 
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
 function resolveLocale(propLocale: string | undefined): string {
   if (propLocale) return propLocale;
   if (typeof document !== "undefined" && document.documentElement?.lang) {
@@ -40,8 +45,9 @@ function platformDisplayName(locale: string, platform: string): string {
   return copy(locale, "tool.channel-fallback");
 }
 
-function deliveryStatusTone(status: ChannelDeliveryStatus): "info" | "success" | "danger" {
+function deliveryStatusTone(status: ChannelDeliveryStatus): "info" | "success" | "warning" | "danger" {
   if (status === "delivered") return "success";
+  if (status === "partial" || status === "queued") return "warning";
   if (status === "failed") return "danger";
   return "info";
 }
@@ -49,6 +55,7 @@ function deliveryStatusTone(status: ChannelDeliveryStatus): "info" | "success" |
 function deliveryStatusCopyKey(status: ChannelDeliveryStatus): CopyKey {
   if (status === "sending") return "tool.status.sending";
   if (status === "queued") return "tool.status.queued";
+  if (status === "partial") return "tool.status.partial";
   if (status === "failed") return "tool.status.failed";
   return "tool.status.delivered";
 }
@@ -59,6 +66,24 @@ function replyModeLabel(locale: string, replyMode: string | undefined): string |
   if (lower === "reply") return copy(locale, "tool.reply-mode.reply");
   if (lower === "thread") return copy(locale, "tool.reply-mode.thread");
   return undefined;
+}
+
+function targetKindLabel(locale: string, targetKind: string | undefined): string | undefined {
+  if (!targetKind) return undefined;
+  const lower = targetKind.toLowerCase();
+  if (lower === "direct") return copy(locale, "tool.target.direct");
+  if (lower === "group") return copy(locale, "tool.target.group");
+  if (lower === "thread") return copy(locale, "tool.target.thread");
+  return undefined;
+}
+
+function formatReadableTarget(
+  locale: string,
+  targetLabel: string | undefined,
+  targetKind: string | undefined,
+): string | undefined {
+  if (targetLabel && !OPAQUE_CHANNEL_ID_RE.test(targetLabel)) return targetLabel;
+  return targetKindLabel(locale, targetKind) ?? targetLabel;
 }
 
 function contentTypePlaceholder(locale: string, contentType: string | undefined): string | undefined {
@@ -73,14 +98,43 @@ function contentTypePlaceholder(locale: string, contentType: string | undefined)
   return undefined;
 }
 
-function PlatformBrandMark(props: { readonly platform: string }) {
+function formatCompactLocalTimestamp(iso: string, nowMs = Date.now()): string | undefined {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return undefined;
+  const d = new Date(ms);
+  const now = new Date(nowMs);
+  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+    return hhmm;
+  }
+  const mmdd = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  if (d.getFullYear() === now.getFullYear()) return `${mmdd} ${hhmm}`;
+  return `${d.getFullYear()}-${mmdd} ${hhmm}`;
+}
+
+function formatFullLocalTimestamp(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  const d = new Date(ms);
+  const local = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${
+    pad2(d.getMinutes())
+  }:${pad2(d.getSeconds())}`;
+  return `${local} · ${iso}`;
+}
+
+function PlatformBrandMark(props: { readonly platform: string; readonly compact?: boolean }) {
+  const size = props.compact ? 13 : 16;
   if (props.platform === "feishu" || props.platform === "lark") {
     return (
-      <span className="cxc-channel-tool-brand" data-platform={props.platform} aria-hidden="true">
+      <span
+        className={props.compact ? "cxc-channel-tool-brand cxc-channel-tool-brand-compact" : "cxc-channel-tool-brand"}
+        data-platform={props.platform}
+        aria-hidden="true"
+      >
         <svg
           className="cxc-channel-tool-brand-svg"
-          width={16}
-          height={16}
+          width={size}
+          height={size}
           viewBox="0 0 16 16"
           fill="none"
           aria-hidden="true"
@@ -91,8 +145,36 @@ function PlatformBrandMark(props: { readonly platform: string }) {
     );
   }
   return (
-    <span className="cxc-channel-tool-brand" data-platform={props.platform} aria-hidden="true">
+    <span
+      className={props.compact ? "cxc-channel-tool-brand cxc-channel-tool-brand-compact" : "cxc-channel-tool-brand"}
+      data-platform={props.platform}
+      aria-hidden="true"
+    >
       <Icon name={props.platform === "simulator" ? "host:layers" : "host:chat"} />
+    </span>
+  );
+}
+
+function TimestampTag(props: { readonly sentAt: string | undefined }) {
+  const rawId = useId();
+  if (!props.sentAt) return null;
+  const compact = formatCompactLocalTimestamp(props.sentAt);
+  if (!compact) return null;
+  const tipId = `cxc-tool-time-${rawId.replaceAll(":", "")}`;
+  return (
+    <span className="cxc-channel-tool-tip-wrap">
+      <time
+        className="cxc-channel-tool-timestamp"
+        data-channel-timestamp={props.sentAt}
+        dateTime={props.sentAt}
+        tabIndex={0}
+        aria-describedby={tipId}
+      >
+        {compact}
+      </time>
+      <span id={tipId} role="tooltip" className="cxc-channel-tool-tooltip">
+        {formatFullLocalTimestamp(props.sentAt)}
+      </span>
     </span>
   );
 }
@@ -120,17 +202,25 @@ function RawToolToggle(props: {
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }) {
+  const rawId = useId();
   const label = copy(props.locale, props.expanded ? "tool.raw.hide" : "tool.raw.show");
+  const tipId = `cxc-tool-raw-${rawId.replaceAll(":", "")}`;
   return (
-    <button
-      type="button"
-      className="cxc-channel-tool-raw-toggle"
-      aria-expanded={props.expanded}
-      aria-label={label}
-      onClick={props.onToggle}
-    >
-      <Icon name="host:info" />
-    </button>
+    <span className="cxc-channel-tool-tip-wrap">
+      <button
+        type="button"
+        className="cxc-channel-tool-raw-toggle"
+        aria-expanded={props.expanded}
+        aria-label={label}
+        aria-describedby={tipId}
+        onClick={props.onToggle}
+      >
+        <Icon name="host:info" />
+      </button>
+      <span id={tipId} role="tooltip" className="cxc-channel-tool-tooltip">
+        {label}
+      </span>
+    </span>
   );
 }
 
@@ -139,26 +229,188 @@ function LegacyInlineStyles() {
   return <style>{styles}</style>;
 }
 
+function batchItemGlyph(status: ChannelDeliveryStatus | undefined): string {
+  if (status === "delivered") return "✓";
+  if (status === "failed") return "✗";
+  if (status === "sending" || status === "queued") return "…";
+  return "·";
+}
+
+function resolveBatchStatusLabel(locale: string, data: ChannelToolRenderData): string | undefined {
+  if (data.statusLabel) return data.statusLabel;
+  if (data.kind !== "send-many") return undefined;
+  const total = data.totalCount ?? data.items?.length ?? 0;
+  const sent = data.sentCount ?? 0;
+  if (data.status === "sending") return copy(locale, "tool.status.sending");
+  if (data.status === "partial") {
+    return total > 0
+      ? `${sent}/${total} ${copy(locale, "tool.status.partial")}`
+      : copy(locale, "tool.status.partial");
+  }
+  if (data.status === "failed") return copy(locale, "tool.status.all-failed");
+  if (data.status === "queued") {
+    return total > 0
+      ? `${data.queuedCount ?? total}/${total} ${copy(locale, "tool.status.queued")}`
+      : copy(locale, "tool.status.queued");
+  }
+  if (total > 0 && sent > 0) {
+    return `${sent}/${total} ${copy(locale, "tool.status.delivered")}`;
+  }
+  return copy(locale, "tool.status.delivered");
+}
+
+function BatchRecipientsView(props: {
+  readonly locale: string;
+  readonly data: ChannelToolRenderData;
+  readonly items: readonly ChannelToolTargetItem[];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const isHomogeneous = props.data.isHomogeneous !== false;
+  const visibleCount = expanded ? props.items.length : Math.min(MAX_COLLAPSED_BATCH_TARGETS, props.items.length);
+  const visibleItems = props.items.slice(0, visibleCount);
+  const hiddenCount = Math.max(0, props.items.length - visibleItems.length);
+  const extraTruncated = Math.max(0, (props.data.totalCount ?? props.items.length) - props.items.length);
+  const moreText = copy(props.locale, "tool.batch.more").replace("{count}", String(hiddenCount + extraTruncated));
+
+  if (isHomogeneous) {
+    return (
+      <div className="cxc-channel-tool-batch-wrap" data-batch-layout="homogeneous">
+        {props.data.body !== undefined
+          ? <div className="cxc-channel-tool-body">{props.data.body}</div>
+          : null}
+        <div className="cxc-channel-tool-batch-chips" role="list">
+          {visibleItems.map((item, index) => {
+            const targetText = formatReadableTarget(props.locale, item.label ?? item.id, item.kind) ?? `#${index + 1}`;
+            return (
+              <span
+                key={`${item.id ?? item.label ?? "target"}-${index}`}
+                role="listitem"
+                className="cxc-channel-tool-batch-chip"
+                data-delivery-status={item.status}
+              >
+                <PlatformBrandMark platform={item.platform ?? props.data.platform} compact />
+                <span className="cxc-channel-tool-batch-chip-name">{targetText}</span>
+                <span
+                  className="cxc-channel-tool-batch-chip-status"
+                  data-delivery-status={item.status}
+                  aria-label={item.error ?? item.code}
+                >
+                  {batchItemGlyph(item.status)}
+                </span>
+              </span>
+            );
+          })}
+          {hiddenCount > 0
+            ? (
+              <button
+                type="button"
+                className="cxc-channel-tool-batch-more-btn"
+                onClick={() => setExpanded(true)}
+              >
+                {moreText}
+              </button>
+            )
+            : null}
+          {expanded && props.items.length > MAX_COLLAPSED_BATCH_TARGETS
+            ? (
+              <button
+                type="button"
+                className="cxc-channel-tool-batch-more-btn"
+                onClick={() => setExpanded(false)}
+              >
+                {copy(props.locale, "tool.batch.collapse")}
+              </button>
+            )
+            : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="cxc-channel-tool-batch-wrap" data-batch-layout="heterogeneous">
+      <ul className="cxc-channel-tool-batch">
+        {visibleItems.map((item, index) => {
+          const targetText = formatReadableTarget(props.locale, item.label ?? item.id, item.kind) ?? `#${index + 1}`;
+          const preview = item.title && item.text ? `${item.title}\n${item.text}` : (item.text ?? item.title);
+          return (
+            <li
+              key={`${item.id ?? item.label ?? "target"}-${index}`}
+              className="cxc-channel-tool-batch-item"
+              data-delivery-status={item.status}
+            >
+              <div className="cxc-channel-tool-batch-row">
+                <span className="cxc-channel-tool-batch-target-wrap">
+                  <PlatformBrandMark platform={item.platform ?? props.data.platform} compact />
+                  <span className="cxc-channel-tool-batch-target">{targetText}</span>
+                  {item.accountLabel
+                    ? <span className="cxc-channel-tool-account">· {item.accountLabel}</span>
+                    : null}
+                </span>
+                {item.status
+                  ? (
+                    <span className="cxc-channel-tool-batch-chip-status" data-delivery-status={item.status}>
+                      {batchItemGlyph(item.status)}
+                    </span>
+                  )
+                  : null}
+              </div>
+              {preview
+                ? <div className="cxc-channel-tool-batch-text">{preview}</div>
+                : null}
+              {item.error || item.code
+                ? <div className="cxc-channel-tool-error">{item.error ?? item.code}</div>
+                : null}
+            </li>
+          );
+        })}
+      </ul>
+      {hiddenCount > 0
+        ? (
+          <button
+            type="button"
+            className="cxc-channel-tool-batch-more-btn"
+            onClick={() => setExpanded(true)}
+          >
+            {moreText}
+          </button>
+        )
+        : null}
+      {expanded && props.items.length > MAX_COLLAPSED_BATCH_TARGETS
+        ? (
+          <button
+            type="button"
+            className="cxc-channel-tool-batch-more-btn"
+            onClick={() => setExpanded(false)}
+          >
+            {copy(props.locale, "tool.batch.collapse")}
+          </button>
+        )
+        : null}
+    </div>
+  );
+}
+
 export function ChannelPromotedMessageRenderer(props: ToolRendererProps<ChannelToolRenderData>) {
   const { data } = props;
   const locale = resolveLocale(props.locale);
   const [showRaw, setShowRaw] = useState(false);
+  const isBatch = data.kind === "send-many";
   const platformName = platformDisplayName(locale, data.platform);
-  const modeCue = replyModeLabel(locale, data.replyMode);
-  const actionCue = data.kind === "send-many"
+  const accountLabel = data.accountLabel && data.accountLabel !== platformName ? data.accountLabel : undefined;
+  const modeCue = isBatch ? undefined : replyModeLabel(locale, data.replyMode);
+  const singleTarget = isBatch ? undefined : formatReadableTarget(locale, data.targetLabel, data.targetKind);
+  const actionCue = isBatch
     ? copy(locale, "tool.action.send-many")
     : data.kind === "ask"
     ? copy(locale, "tool.action.ask")
     : undefined;
-  const visibleItems = data.items?.slice(0, MAX_VISIBLE_BATCH_ITEMS) ?? [];
-  const hiddenBatchCount = data.items ? Math.max(0, data.items.length - visibleItems.length) : 0;
-  const bodyFallback = data.body === undefined
-    ? contentTypePlaceholder(locale, data.contentType)
+  const batchTargetCountLabel = isBatch && data.totalCount !== undefined && data.totalCount > 0
+    ? copy(locale, "tool.batch.targets").replace("{count}", String(data.totalCount))
     : undefined;
-  const batchSummary = data.kind === "send-many" && data.totalCount !== undefined
-    ? data.sentCount !== undefined && data.failedCount
-      ? `${data.sentCount}/${data.totalCount}`
-      : `${data.totalCount}`
+  const effectiveStatusLabel = isBatch ? resolveBatchStatusLabel(locale, data) : data.statusLabel;
+  const bodyFallback = !isBatch && data.body === undefined
+    ? contentTypePlaceholder(locale, data.contentType)
     : undefined;
 
   return (
@@ -176,23 +428,46 @@ export function ChannelPromotedMessageRenderer(props: ToolRendererProps<ChannelT
         <div className="cxc-channel-tool-identity">
           <PlatformBrandMark platform={data.platform} />
           <span className="cxc-channel-tool-platform">{platformName}</span>
-          {actionCue ? <span className="cxc-channel-tool-action">{actionCue}</span> : null}
-          {batchSummary ? <span className="cxc-channel-tool-count">{batchSummary}</span> : null}
-          {data.targetLabel
+          {accountLabel
+            ? (
+              <span className="cxc-channel-tool-account">
+                <span aria-hidden="true">·</span>
+                <span>{accountLabel}</span>
+              </span>
+            )
+            : null}
+          {actionCue
+            ? (
+              <span className="cxc-channel-tool-action">
+                <span aria-hidden="true">·</span>
+                <span>{actionCue}</span>
+              </span>
+            )
+            : null}
+          {batchTargetCountLabel
+            ? (
+              <span className="cxc-channel-tool-count">
+                <span aria-hidden="true">·</span>
+                <span>{batchTargetCountLabel}</span>
+              </span>
+            )
+            : null}
+          {singleTarget
             ? (
               <span className="cxc-channel-tool-target">
                 <span aria-hidden="true">→</span>
-                <span>{data.targetLabel}</span>
+                <span>{singleTarget}</span>
               </span>
             )
             : null}
           {modeCue ? <span className="cxc-channel-tool-mode">{modeCue}</span> : null}
         </div>
         <div className="cxc-channel-tool-controls">
+          <TimestampTag sentAt={data.sentAt} />
           <DeliveryBadge
             locale={locale}
             status={data.status}
-            {...(data.statusLabel ? { statusLabel: data.statusLabel } : {})}
+            {...(effectiveStatusLabel ? { statusLabel: effectiveStatusLabel } : {})}
           />
           <RawToolToggle
             locale={locale}
@@ -202,7 +477,9 @@ export function ChannelPromotedMessageRenderer(props: ToolRendererProps<ChannelT
         </div>
       </header>
 
-      {data.body !== undefined
+      {isBatch && data.items && data.items.length > 0
+        ? <BatchRecipientsView locale={locale} data={data} items={data.items} />
+        : data.body !== undefined
         ? <div className="cxc-channel-tool-body">{data.body}</div>
         : bodyFallback
         ? <div className="cxc-channel-tool-body cxc-channel-tool-body-muted">{bodyFallback}</div>
@@ -218,38 +495,6 @@ export function ChannelPromotedMessageRenderer(props: ToolRendererProps<ChannelT
               </li>
             ))}
           </ol>
-        )
-        : null}
-
-      {data.kind === "send-many" && visibleItems.length > 0
-        ? (
-          <ul className="cxc-channel-tool-batch">
-            {visibleItems.map((item, index) => (
-              <li key={`${item.id ?? item.label ?? "target"}-${index}`} className="cxc-channel-tool-batch-item">
-                <div className="cxc-channel-tool-batch-row">
-                  <span className="cxc-channel-tool-batch-target">
-                    {item.label ?? item.id ?? `#${index + 1}`}
-                  </span>
-                  {item.status
-                    ? <DeliveryBadge locale={locale} status={item.status} />
-                    : null}
-                </div>
-                {item.text && item.text !== data.body
-                  ? <div className="cxc-channel-tool-batch-text">{item.text}</div>
-                  : null}
-                {item.error
-                  ? <div className="cxc-channel-tool-error">{item.error}</div>
-                  : null}
-              </li>
-            ))}
-            {hiddenBatchCount > 0
-              ? (
-                <li className="cxc-channel-tool-batch-more">
-                  {copy(locale, "tool.batch.more").replace("{count}", String(hiddenBatchCount))}
-                </li>
-              )
-              : null}
-          </ul>
         )
         : null}
 
@@ -305,6 +550,7 @@ export function ChannelReactionStepRenderer(props: ToolRendererProps<ChannelTool
             : null}
         </div>
         <div className="cxc-channel-tool-controls">
+          <TimestampTag sentAt={data.sentAt} />
           <DeliveryBadge
             locale={locale}
             status={data.status}

@@ -22,6 +22,7 @@ export type ToolPresentationStatus =
   | "queued"
   | "sent"
   | "delivered"
+  | "partial"
   | "completed"
   | "failed"
   | "declined";
@@ -30,6 +31,7 @@ export interface ToolPresentationChannel {
   readonly adapterId: string;
   readonly platform?: string;
   readonly accountId?: string;
+  readonly accountLabel?: string;
   readonly conversationId?: string;
   readonly conversationName?: string;
 }
@@ -50,6 +52,7 @@ export interface ToolPresentationTargetObject {
   readonly conversationId?: string;
   readonly replyMode?: string;
   readonly replyTo?: string;
+  readonly threadId?: string;
   readonly count?: number;
   readonly targets?: readonly ToolPresentationTargetEntry[];
 }
@@ -57,6 +60,25 @@ export interface ToolPresentationTargetObject {
 export interface ToolPresentationOption {
   readonly label: string;
   readonly value?: string;
+}
+
+export interface ToolPresentationBatchSummary {
+  readonly totalCount: number;
+  readonly sentCount: number;
+  readonly queuedCount?: number;
+  readonly pendingCount?: number;
+  readonly failedCount: number;
+}
+
+export interface ToolPresentationBatchItem {
+  readonly target?: ToolPresentationTargetObject;
+  readonly channel?: ToolPresentationChannel;
+  readonly title?: string;
+  readonly body?: string;
+  readonly status?: ToolPresentationStatus;
+  readonly externalMessageId?: string;
+  readonly code?: string;
+  readonly error?: string;
 }
 
 export interface ToolPresentationV1 {
@@ -71,9 +93,29 @@ export interface ToolPresentationV1 {
   readonly target?: string | ToolPresentationTargetObject;
   readonly body?: string;
   readonly options?: readonly ToolPresentationOption[];
+  readonly sentAt?: string;
+  readonly batch?: ToolPresentationBatchSummary;
+  readonly items?: readonly ToolPresentationBatchItem[];
   readonly status?: ToolPresentationStatus;
   readonly statusLabel?: string;
   readonly meta?: Readonly<Record<string, unknown>>;
+}
+
+export interface SessionChannelConversationHint {
+  readonly adapterId: string;
+  readonly platform?: string;
+  readonly accountId?: string;
+  readonly accountLabel?: string;
+  readonly conversationId?: string;
+  readonly conversationName?: string;
+  readonly conversationKind?: string;
+  readonly senderName?: string;
+}
+
+export interface SessionChannelFallbackContext {
+  readonly byConversationId: ReadonlyMap<string, SessionChannelConversationHint>;
+  readonly byAccountId: ReadonlyMap<string, SessionChannelConversationHint>;
+  readonly defaultChannel?: SessionChannelConversationHint;
 }
 
 export interface ToolRenderContext {
@@ -90,6 +132,9 @@ export interface ToolRenderContext {
   readonly presentation?: ToolPresentationV1;
   readonly state: string | undefined;
   readonly exitCode?: number;
+  readonly itemTimestamp?: string;
+  readonly stdinText?: string;
+  readonly sessionChannel?: SessionChannelFallbackContext;
 }
 
 export interface ToolRendererMatch<TData = unknown> {
