@@ -40,6 +40,7 @@ import { defineReactPage } from "cordisx/react";
 import { createChannelPage } from "./page.js";
 import { type ChannelCopyMessages, channelLocales, copy } from "./locales.js";
 import { availablePlatforms } from "./model.js";
+import { registerChannelToolRenderers } from "./conversations-tool-renderers.js";
 
 export { icon } from "./brand-icon.js";
 
@@ -710,4 +711,14 @@ export function apply(ctx: Context): void {
     group: "after-settings",
     order: 180,
   }, { route: { id: "settings" }, navigationGroup: { id: "external-accounts" } });
+
+  registerChannelToolRenderers(ctx, () => {
+    try {
+      const kinds = new Set(manager.snapshot().accounts.map(account => account.adapterKind));
+      if (kinds.size === 1) return [...kinds][0];
+    } catch {
+      // Optional hint only; never block tool rendering.
+    }
+    return undefined;
+  });
 }
