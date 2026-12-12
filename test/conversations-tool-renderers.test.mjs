@@ -338,7 +338,8 @@ test("consumes $cordisx tool-presentation/v1 envelopes for send, send-many, ask,
   });
   assert.ok(batchMatch);
   assert.equal(batchMatch.placement, "promoted-message");
-  assert.equal(batchMatch.data.status, "failed");
+  assert.equal(batchMatch.data.status, "partial");
+  assert.equal(batchMatch.data.isHomogeneous, true);
   assert.equal(batchMatch.data.totalCount, 2);
   assert.equal(batchMatch.data.sentCount, 1);
   assert.equal(batchMatch.data.failedCount, 1);
@@ -538,4 +539,148 @@ test("renders official Feishu brand icon and localized delivery status badges fo
   assert.match(enHtml, /Feishu/);
   assert.match(enHtml, /Delivered/);
   assert.match(enHtml, /View raw tool call/);
+});
+
+test("parses real chained input-ack + channel send richtext payload, heredocs, timestamps, and session fallback", () => {
+  const chainedCmd =
+    `env CORDISX_HOME='/tmp/home' '/usr/bin/node' '/opt/cordisx/dist/src/cli.js' channel input-ack --profile default --context SECRET_CTX --input '{}'; env CORDISX_HOME='/tmp/home' '/usr/bin/node' '/opt/cordisx/dist/src/cli.js' channel send --profile default --context SECRET_CTX --input '{"account":{"adapterId":"feishu","accountId":"cli_a9517e477a78dcca","tenantId":"736588c9260f175d"},"target":{"id":"oc_3114b7068a4452d8eda1b91f391a840f","kind":"direct","replyMode":"conversation"},"content":{"type":"richtext","blocks":[{"text":"你好！我是 miniapp gear[dev]，有什么需要我帮忙的？","style":"plain"}]},"operationId":"greeting-428b8ed0-final"}'`;
+  const mergedOutput = [
+    "(node:1892197) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental",
+    "{\"status\":\"ok\",\"acknowledgment\":\"agent-acknowledged\",\"consumption\":\"acknowledged-by-caller\"}",
+    "Process exited with code 0",
+    "{\"status\":\"ok\",\"operationId\":\"greeting-428b8ed0-final\",\"deliveryState\":\"sent\",\"receipt\":{\"state\":\"sent\",\"updatedAt\":\"2026-12-12T02:47:03.181Z\",\"target\":{\"adapterId\":\"feishu\",\"accountId\":\"cli_a9517e477a78dcca\",\"conversationId\":\"oc_3114b7068a4452d8eda1b91f391a840f\",\"kind\":\"direct\",\"semantics\":\"conversation\"},\"effectiveType\":\"richtext\",\"externalMessageId\":\"om_x100b7eff176028a8c486577218c7454\"}}",
+  ].join("\n");
+
+  const sessionHint = {
+    adapterId: "feishu",
+    platform: "飞书",
+    accountId: "cli_a9517e477a78dcca",
+    accountLabel: "miniapp gear[dev]",
+    conversationId: "oc_3114b7068a4452d8eda1b91f391a840f",
+    conversationKind: "direct",
+    senderName: "奉自利",
+  };
+  const match = matchChannelSend({
+    item: {},
+    itemIndex: 0,
+    turnState: "completed",
+    state: "completed",
+    commandLine: chainedCmd,
+    outputText: mergedOutput,
+    sessionChannel: {
+      byConversationId: new Map([[sessionHint.conversationId, sessionHint]]),
+      byAccountId: new Map([[sessionHint.accountId, sessionHint]]),
+      defaultChannel: sessionHint,
+    },
+  });
+  assert.ok(match);
+  assert.equal(match.data.platform, "feishu");
+  assert.equal(match.data.accountLabel, "miniapp gear[dev]");
+  assert.equal(match.data.targetLabel, "奉自利");
+  assert.equal(match.data.body, "你好！我是 miniapp gear[dev]，有什么需要我帮忙的？");
+  assert.equal(match.data.sentAt, "2026-12-12T02:47:03.181Z");
+  assert.equal(match.data.externalMessageId, "om_x100b7eff176028a8c486577218c7454");
+  assert.equal(JSON.stringify(match).includes("SECRET_CTX"), false);
+
+  // Heredoc piped into --input -
+  const heredocCmd = `cat <<'EOF' | node /opt/cli.js channel send --profile default --input -
+{"account":{"adapterId":"feishu"},"target":{"id":"oc_grp_9","label":"发布群","kind":"group"},"content":{"type":"card","title":"构建完成","body":"全部检查通过"}}
+EOF`;
+  const heredocParsed = extractChannelCliInvocation(heredocCmd);
+  assert.equal(heredocParsed?.kind, "send");
+  const heredocMatch = matchChannelSend({
+    item: { timestamp: "2026-12-12T03:15:00.000Z" },
+    itemIndex: 1,
+    turnState: "completed",
+    state: "completed",
+    commandLine: heredocCmd,
+    outputText: "{\"status\":\"ok\",\"deliveryState\":\"sent\"}",
+  });
+  assert.ok(heredocMatch);
+  assert.equal(heredocMatch.data.targetLabel, "发布群");
+  assert.equal(heredocMatch.data.body, "构建完成\n全部检查通过");
+  assert.equal(heredocMatch.data.sentAt, "2026-12-12T03:15:00.000Z");
+});
+
+test("renders homogeneous (partial + >4 collapse) and heterogeneous send-many cards with timestamps and account labels", () => {
+  const homoMatch = matchChannelSendMany({
+    item: {},
+    itemIndex: 0,
+    turnState: "completed",
+    state: "completed",
+    presentation: {
+      contract: TOOL_PRESENTATION_CONTRACT,
+      placement: "promoted-message",
+      type: "channel.send-many",
+      channel: { adapterId: "feishu", platform: "feishu", accountLabel: "miniapp gear[dev]" },
+      sentAt: "2026-12-12T02:47:03.181Z",
+      body: "发布窗口将于 15 分钟后开始，请留意通知。",
+      status: "partial",
+      batch: { totalCount: 5, sentCount: 4, queuedCount: 0, pendingCount: 0, failedCount: 1 },
+      items: [
+        { target: { id: "oc_1", label: "奉自利", kind: "direct" }, status: "delivered" },
+        { target: { id: "oc_2", label: "核心研发群", kind: "group" }, status: "delivered" },
+        { target: { id: "oc_3", label: "运维值班群", kind: "group" }, status: "failed", code: "BOT_NOT_IN_CHAT" },
+        { target: { id: "oc_4", label: "产品群", kind: "group" }, status: "delivered" },
+        { target: { id: "oc_5", label: "测试群", kind: "group" }, status: "delivered" },
+      ],
+    },
+  });
+  assert.ok(homoMatch);
+  assert.equal(homoMatch.data.status, "partial");
+  assert.equal(homoMatch.data.isHomogeneous, true);
+  assert.equal(homoMatch.data.accountLabel, "miniapp gear[dev]");
+  assert.equal(homoMatch.data.sentAt, "2026-12-12T02:47:03.181Z");
+
+  const homoHtml = renderToStaticMarkup(createElement(ChannelPromotedMessageRenderer, {
+    match: homoMatch,
+    data: homoMatch.data,
+    context: { item: {}, itemIndex: 0, turnState: "completed", state: "completed" },
+    placement: "promoted-message",
+    locale: "zh-CN",
+    theme: "dark",
+    renderRawToolCall: () => createElement("pre", null, "raw"),
+  }));
+  assert.match(homoHtml, /data-batch-layout="homogeneous"/);
+  assert.match(homoHtml, /miniapp gear\[dev\]/);
+  assert.match(homoHtml, /批量发送/);
+  assert.match(homoHtml, /5 个目标/);
+  assert.match(homoHtml, /4\/5 部分送达/);
+  assert.match(homoHtml, /\+1 更多/);
+  assert.match(homoHtml, /data-channel-timestamp="2026-12-12T02:47:03.181Z"/);
+
+  const heteroMatch = matchChannelSendMany({
+    item: {},
+    itemIndex: 1,
+    turnState: "completed",
+    state: "completed",
+    presentation: {
+      contract: TOOL_PRESENTATION_CONTRACT,
+      placement: "promoted-message",
+      type: "channel.send-many",
+      channel: { adapterId: "feishu", platform: "feishu", accountLabel: "miniapp gear[dev]" },
+      sentAt: "2026-12-12T02:50:00.000Z",
+      status: "delivered",
+      batch: { totalCount: 2, sentCount: 2, queuedCount: 0, pendingCount: 0, failedCount: 0 },
+      items: [
+        { target: { id: "oc_a", label: "奉自利" }, body: "你的 PR #809 已通过 CI。", status: "delivered" },
+        { target: { id: "oc_b", label: "发布群" }, body: "灰度版本 1.1.3 已准备就绪。", status: "delivered" },
+      ],
+    },
+  });
+  assert.ok(heteroMatch);
+  assert.equal(heteroMatch.data.isHomogeneous, false);
+  const heteroHtml = renderToStaticMarkup(createElement(ChannelPromotedMessageRenderer, {
+    match: heteroMatch,
+    data: heteroMatch.data,
+    context: { item: {}, itemIndex: 1, turnState: "completed", state: "completed" },
+    placement: "promoted-message",
+    locale: "zh-CN",
+    theme: "light",
+    renderRawToolCall: () => createElement("pre", null, "raw"),
+  }));
+  assert.match(heteroHtml, /data-batch-layout="heterogeneous"/);
+  assert.match(heteroHtml, /2\/2 已送达/);
+  assert.match(heteroHtml, /你的 PR #809 已通过 CI/);
+  assert.match(heteroHtml, /灰度版本 1\.1\.3 已准备就绪/);
 });

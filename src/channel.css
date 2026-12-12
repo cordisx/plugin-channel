@@ -259,6 +259,14 @@
   outline-offset: 2px;
 }
 
+.cxc-channel-tool-message[data-channel-status="partial"] {
+  border-color: color-mix(
+    in srgb,
+    var(--cx-warning, #f59e0b) 55%,
+    var(--cx-border)
+  );
+}
+
 .cxc-channel-tool-message[data-channel-status="failed"] {
   border-color: var(--cx-danger, var(--cx-border));
 }
@@ -292,10 +300,15 @@
   color: var(--cx-muted);
 }
 
+.cxc-channel-tool-brand-compact {
+  width: 13px;
+  height: 13px;
+}
+
 .cxc-channel-tool-brand-svg {
   display: block;
-  width: 16px;
-  height: 16px;
+  width: 100%;
+  height: 100%;
 }
 
 .cxc-channel-tool-platform {
@@ -303,10 +316,62 @@
   color: var(--cx-text);
 }
 
+.cxc-channel-tool-account,
 .cxc-channel-tool-action,
 .cxc-channel-tool-count,
 .cxc-channel-tool-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--cx-muted);
+}
+
+.cxc-channel-tool-tip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cxc-channel-tool-tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  max-width: min(18rem, calc(100vw - 24px));
+  padding: 4px 8px;
+  border: 1px solid var(--cx-border);
+  border-radius: 7px;
+  background: var(--cx-surface-elevated, var(--cx-surface, Canvas));
+  color: var(--cx-text, CanvasText);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 120ms ease;
+}
+
+.cxc-channel-tool-tip-wrap:hover .cxc-channel-tool-tooltip,
+.cxc-channel-tool-tip-wrap:focus-within .cxc-channel-tool-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+.cxc-channel-tool-timestamp {
+  font-size: 11px;
+  color: var(--cx-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  border-radius: 4px;
+  padding: 1px 3px;
+}
+
+.cxc-channel-tool-timestamp:focus-visible {
+  outline: 2px solid var(--cx-focus);
+  outline-offset: 1px;
 }
 
 .cxc-channel-tool-count {
@@ -413,6 +478,104 @@
   overflow-wrap: anywhere;
 }
 
+.cxc-channel-tool-batch-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cxc-channel-tool-batch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--cx-border);
+}
+
+.cxc-channel-tool-batch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 16rem;
+  padding: 2px 8px;
+  border: 1px solid var(--cx-border);
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--cx-text);
+}
+
+.cxc-channel-tool-batch-chip[data-delivery-status="failed"] {
+  border-color: color-mix(
+    in srgb,
+    var(--cx-danger, #dc2626) 45%,
+    var(--cx-border)
+  );
+}
+
+.cxc-channel-tool-batch-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cxc-channel-tool-batch-chip-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cx-muted);
+  flex-shrink: 0;
+}
+
+.cxc-channel-tool-batch-chip-status[data-delivery-status="delivered"] {
+  color: var(--cx-success, #059669);
+}
+
+.cxc-channel-tool-batch-chip-status[data-delivery-status="failed"] {
+  color: var(--cx-danger, #dc2626);
+}
+
+.cxc-channel-tool-batch-chip-status[data-delivery-status="queued"] {
+  color: var(--cx-warning, #d97706);
+}
+
+.cxc-channel-tool-batch-chip-status[data-delivery-status="sending"] {
+  color: var(--cx-primary, #2563eb);
+}
+
+.cxc-channel-tool-batch-more-btn {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px dashed var(--cx-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--cx-muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.cxc-channel-tool-batch-more-btn:hover {
+  background: var(--cx-hover);
+  color: var(--cx-text);
+}
+
+.cxc-channel-tool-batch-more-btn:focus-visible {
+  outline: 2px solid var(--cx-focus);
+  outline-offset: 2px;
+}
+
+.cxc-channel-tool-batch-target-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .cxc-channel-tool-batch-item {
   display: flex;
   flex-direction: column;
@@ -420,6 +583,14 @@
   padding: 6px 8px;
   border: 1px solid var(--cx-border);
   border-radius: 8px;
+}
+
+.cxc-channel-tool-batch-item[data-delivery-status="failed"] {
+  border-color: color-mix(
+    in srgb,
+    var(--cx-danger, #dc2626) 45%,
+    var(--cx-border)
+  );
 }
 
 .cxc-channel-tool-batch-row {
