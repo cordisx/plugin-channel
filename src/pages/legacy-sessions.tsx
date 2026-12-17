@@ -108,7 +108,7 @@ export function LegacyChannelSessions(props: ChannelPageProps) {
   };
 
   return (
-    <ChannelShell status="implemented">
+    <ChannelShell status="implemented" embedded={props.embedded}>
       <Stack fill gap="small" data-channel-page="detail" data-channel-detail={token}>
         <SearchField
           value={query}

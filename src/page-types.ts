@@ -9,4 +9,5 @@ export interface ChannelPageProps extends CordisXReactPageProps {
   readonly summaryAvailable?: boolean;
   readonly snapshotOnly?: boolean;
   readonly configurationOnly?: boolean;
+  readonly embedded?: boolean;
 }

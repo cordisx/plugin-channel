@@ -1,0 +1,241 @@
+import type {
+  ChannelManagerAccountV3,
+  ChannelManagerSnapshotV3,
+  ChannelManagerV2,
+} from "@cordisx/protocol/channel-manager/v2";
+import type {
+  ChannelManagerAccountV4,
+  ChannelManagerSnapshotV4,
+  ChannelManagerV3,
+} from "@cordisx/protocol/channel-manager/v3";
+import { useEffect, useMemo, useSyncExternalStore } from "cordisx/react";
+import { copy } from "./locales.js";
+import { stateLabel } from "./model.js";
+import { platformLabel, searchText } from "./presentation.js";
+
+export type ChannelDetailTab = "configuration" | "runtime" | "logs" | "sessions";
+export type ChannelStateFilter = "all" | ChannelManagerAccountV3["connectionState"];
+export type ChannelConnectionDotTone = "ready" | "starting" | "retrying" | "unavailable" | "inactive";
+
+export const CHANNEL_CONNECTION_STATES = [
+  "ready",
+  "starting",
+  "retrying",
+  "disabled",
+  "stopped",
+  "unavailable",
+] as const;
+
+const SELECTION_STORAGE_KEY = "cordisx.channel.workspace.selection/v1";
+
+export interface StoredChannelSelection {
+  readonly connectionToken?: string;
+  readonly tab?: ChannelDetailTab;
+}
+
+function isDetailTab(value: unknown): value is ChannelDetailTab {
+  return value === "configuration" || value === "runtime" || value === "logs" || value === "sessions";
+}
+
+export function supportsIdentitySnapshot(manager: ChannelManagerV2): manager is ChannelManagerV3 {
+  return "snapshotWithIdentity" in manager && typeof manager.snapshotWithIdentity === "function"
+    && "refreshIdentity" in manager && typeof manager.refreshIdentity === "function";
+}
+
+export function publicConnectionName(value: string): string {
+  return Array.from(value.replace(/[\u0000-\u001F\u007F]/gu, "\uFFFD")).slice(0, 256).join("");
+}
+
+export function connectionDisplayName(account: ChannelManagerAccountV4, locale: string): string {
+  const platform = platformLabel(locale, account.adapterKind);
+  return publicConnectionName(account.displayName ?? account.accountName ?? platform);
+}
+
+export function connectionStateSummary(account: ChannelManagerAccountV3, locale: string): string {
+  return account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING"
+    ? copy(locale, "configuration.tenant-pending")
+    : stateLabel(locale, account.connectionState);
+}
+
+export function connectionSummaryText(account: ChannelManagerAccountV3, locale: string): string {
+  const platform = platformLabel(locale, account.adapterKind);
+  const state = connectionStateSummary(account, locale);
+  return `${platform} · ${state}`;
+}
+
+export function connectionStatusTone(account: ChannelManagerAccountV3): ChannelConnectionDotTone {
+  if (account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING") return "retrying";
+  if (account.connectionState === "ready") return "ready";
+  if (account.connectionState === "starting") return "starting";
+  if (account.connectionState === "retrying") return "retrying";
+  if (account.connectionState === "unavailable") return "unavailable";
+  return "inactive";
+}
+
+export function visibleDetailTabs(
+  account: Pick<ChannelManagerAccountV3, "lastErrorCode">,
+  options: {
+    readonly snapshotOnly?: boolean;
+    readonly configurationOnly?: boolean;
+    readonly pendingResolution?: boolean;
+  } = {},
+): readonly ChannelDetailTab[] {
+  if (options.snapshotOnly) return ["runtime"];
+  if (options.configurationOnly) {
+    if (!options.pendingResolution && account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING") {
+      return ["runtime"];
+    }
+    return ["configuration", "runtime"];
+  }
+  return ["configuration", "runtime", "logs", "sessions"];
+}
+
+export function resolveDetailTab(
+  availableTabs: readonly ChannelDetailTab[],
+  requestedTab: ChannelDetailTab | undefined,
+): ChannelDetailTab {
+  if (requestedTab !== undefined && availableTabs.includes(requestedTab)) return requestedTab;
+  return availableTabs[0] ?? "configuration";
+}
+
+export function resolveSelectedConnectionToken(
+  accounts: readonly Pick<ChannelManagerAccountV3, "connectionToken">[],
+  requestedToken: string | undefined,
+  storedToken?: string,
+): string | undefined {
+  if (requestedToken !== undefined && accounts.some(account => account.connectionToken === requestedToken)) {
+    return requestedToken;
+  }
+  if (storedToken !== undefined && accounts.some(account => account.connectionToken === storedToken)) {
+    return storedToken;
+  }
+  return accounts[0]?.connectionToken;
+}
+
+export function filterChannelAccounts(
+  accounts: readonly ChannelManagerAccountV4[],
+  locale: string,
+  query: string,
+  stateFilter: ChannelStateFilter,
+): readonly ChannelManagerAccountV4[] {
+  const needle = searchText(query);
+  return accounts.filter(account => {
+    if (stateFilter !== "all" && account.connectionState !== stateFilter) return false;
+    if (needle === "") return true;
+    const haystack = searchText([
+      connectionDisplayName(account, locale),
+      account.accountName ?? "",
+      platformLabel(locale, account.adapterKind),
+      account.adapterKind,
+      connectionStateSummary(account, locale),
+    ].join(" "));
+    return haystack.includes(needle);
+  });
+}
+
+export function connectionToggleOperation(
+  account: Pick<ChannelManagerAccountV3, "availableOperations" | "connectionState"> | undefined,
+): "connection.enable" | "connection.disable" {
+  const canEnable = account?.availableOperations.includes("connection.enable") ?? false;
+  const canDisable = account?.availableOperations.includes("connection.disable") ?? false;
+  if (canEnable !== canDisable) return canEnable ? "connection.enable" : "connection.disable";
+  return account?.connectionState === "disabled" ? "connection.enable" : "connection.disable";
+}
+
+export function readStoredSelection(storage?: Pick<Storage, "getItem"> | null): StoredChannelSelection {
+  try {
+    const target = storage ?? (typeof globalThis.sessionStorage !== "undefined" ? globalThis.sessionStorage : null);
+    const raw = target?.getItem(SELECTION_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return {};
+    const connectionToken = typeof Reflect.get(parsed, "connectionToken") === "string"
+      ? (Reflect.get(parsed, "connectionToken") as string)
+      : undefined;
+    const rawTab: unknown = Reflect.get(parsed, "tab");
+    const tab = isDetailTab(rawTab) ? rawTab : undefined;
+    return {
+      ...(connectionToken === undefined ? {} : { connectionToken }),
+      ...(tab === undefined ? {} : { tab }),
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function writeStoredSelection(
+  selection: StoredChannelSelection,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const target = storage ?? (typeof globalThis.sessionStorage !== "undefined" ? globalThis.sessionStorage : null);
+    target?.setItem(SELECTION_STORAGE_KEY, JSON.stringify(selection));
+  } catch {
+    // Ignore storage unavailability in private/sandboxed environments.
+  }
+}
+
+interface ChannelIdentitySnapshot {
+  readonly snapshot: ChannelManagerSnapshotV3 | ChannelManagerSnapshotV4;
+  readonly accounts: readonly ChannelManagerAccountV4[];
+}
+
+function readIdentitySnapshot(manager: ChannelManagerV2): ChannelIdentitySnapshot {
+  if (supportsIdentitySnapshot(manager)) {
+    const identity = manager.snapshotWithIdentity();
+    return { snapshot: identity, accounts: identity.accounts };
+  }
+  const base = manager.snapshot();
+  return { snapshot: base, accounts: base.accounts };
+}
+
+/** Subscribes to Channel accounts with optional public identity artwork and bounded refresh. */
+export function useChannelWorkspaceModel(manager: ChannelManagerV2): ChannelIdentitySnapshot {
+  const store = useMemo(() => {
+    let current = readIdentitySnapshot(manager);
+    let sourceSubscription: ReturnType<ChannelManagerV2["subscribe"]> | undefined;
+    const listeners = new Set<() => void>();
+    const refresh = () => {
+      current = readIdentitySnapshot(manager);
+      for (const listener of listeners) listener();
+    };
+    return {
+      snapshot: () => current,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        if (sourceSubscription === undefined) {
+          sourceSubscription = manager.subscribe(refresh);
+          current = readIdentitySnapshot(manager);
+        }
+        return () => {
+          listeners.delete(listener);
+          if (listeners.size === 0) {
+            sourceSubscription?.dispose();
+            sourceSubscription = undefined;
+          }
+        };
+      },
+    };
+  }, [manager]);
+
+  const data = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+
+  useEffect(() => {
+    if (!supportsIdentitySnapshot(manager)) return;
+    const lifetime = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      if (lifetime.signal.aborted) return;
+      void manager.refreshIdentity(lifetime.signal).catch(() => undefined).finally(() => {
+        if (!lifetime.signal.aborted) timer = setTimeout(poll, 30_000);
+      });
+    };
+    poll();
+    return () => {
+      lifetime.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [manager]);
+
+  return data;
+}

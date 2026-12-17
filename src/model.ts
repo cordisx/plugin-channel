@@ -61,7 +61,10 @@ export function requestId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `channel-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-export function operationFence(snapshot: ChannelManagerSnapshotV3, expectedRevision = snapshot.revision) {
+export function operationFence(
+  snapshot: Pick<ChannelManagerSnapshotV3, "revision" | "profileId" | "hostGeneration">,
+  expectedRevision = snapshot.revision,
+) {
   return {
     contract: "cordisx.channel-manager-request/v2",
     schemaVersion: 2,

@@ -199,6 +199,7 @@ function page(
     chrome: "standard",
     ...(id === "settings"
       ? {
+        contentInset: "none" as const,
         breadcrumbs: [],
         headerActions: [
           ...(snapshotOnly ? [] : [{
