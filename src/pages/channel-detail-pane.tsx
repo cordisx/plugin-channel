@@ -36,6 +36,7 @@ export interface ChannelDetailPaneProps {
   readonly onCreate?: () => void;
   readonly allowConnectionControl: boolean;
   readonly allowConnectionReconnect: boolean;
+  readonly deviceLabel?: string | undefined;
 }
 
 export function ChannelDetailPane({
@@ -53,6 +54,7 @@ export function ChannelDetailPane({
   onCreate,
   allowConnectionControl,
   allowConnectionReconnect,
+  deviceLabel,
 }: ChannelDetailPaneProps) {
   const { locale, manager } = pageProps;
   const panelId = useId();
@@ -197,6 +199,14 @@ export function ChannelDetailPane({
           <div className="cxc-detail-header-identity">
             <h2 className="cxc-detail-title">{title}</h2>
             <div className="cxc-detail-meta">
+              {deviceLabel
+                ? (
+                  <span className="cxc-detail-device-pill" data-online="true">
+                    <span className="cxc-device-dot" data-online="true" aria-hidden="true" />
+                    <span>{deviceLabel}</span>
+                  </span>
+                )
+                : null}
               <span className="cxc-detail-platform">{platformLabel(locale, account.adapterKind)}</span>
               <StatusBadge tone={stateTone(account.connectionState)}>
                 {stateLabel(locale, account.connectionState)}

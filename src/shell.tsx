@@ -1,10 +1,11 @@
 import type { ReactNode } from "cordisx/react";
 import styles from "./channel.css?inline";
 import workspaceStyles from "./channel-workspace.css?inline";
+import meshStyles from "./channel-mesh.css?inline";
 
 declare const __CORDISX_GRAPH_STYLES__: boolean | undefined;
 
-const COMBINED_STYLES = `${styles}\n${workspaceStyles}`;
+const COMBINED_STYLES = `${styles}\n${workspaceStyles}\n${meshStyles}`;
 
 export function ChannelShell(props: {
   readonly children: ReactNode;

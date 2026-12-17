@@ -1,0 +1,494 @@
+import assert from "node:assert/strict";
+import { createRequire, registerHooks } from "node:module";
+import { pathToFileURL } from "node:url";
+import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const require = createRequire(import.meta.url);
+const publicReact = pathToFileURL(require.resolve("cordisx/react")).href;
+const publicJsxRuntime = pathToFileURL(require.resolve("cordisx/react/jsx-runtime")).href;
+const publicUi = pathToFileURL(require.resolve("cordisx/ui")).href;
+const react = pathToFileURL(require.resolve("react")).href;
+const jsxRuntime = pathToFileURL(require.resolve("react/jsx-runtime")).href;
+
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css?inline")) {
+      return { url: "channel-mesh-test:inline.css", shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url === "channel-mesh-test:inline.css") {
+      return { format: "module", shortCircuit: true, source: `export default "";` };
+    }
+    if (url === publicReact) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `export * from ${JSON.stringify(react)};
+          export function defineReactPage(component) { return () => component; }`,
+      };
+    }
+    if (url === publicJsxRuntime) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `export * from ${JSON.stringify(jsxRuntime)};`,
+      };
+    }
+    if (url === publicUi) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `import { createElement } from ${JSON.stringify(react)};
+          export function Button({ children, variant, presentation, ...rest }) {
+            return createElement("button", { type: "button", "data-variant": variant, "data-presentation": presentation, ...rest }, children);
+          }
+          export function Card({ as = "div", children, ...rest }) {
+            return createElement(as, rest, children);
+          }
+          export function Disclosure({ summary, children }) {
+            return createElement("details", null, createElement("summary", null, summary), children);
+          }
+          export function EmptyState({ title, description, action }) {
+            return createElement("div", { "data-empty-state": "true" }, title, description, action);
+          }
+          export function FieldList({ items = [] }) {
+            return createElement("dl", { "data-field-list": "true" }, items.map(item =>
+              createElement("div", { key: item.id, "data-field-id": item.id }, createElement("dt", null, item.label), createElement("dd", null, item.value))
+            ));
+          }
+          export function FilterToolbar({ search, actions, ...rest }) {
+            return createElement("div", { "data-filter-toolbar": "true", ...rest }, search, actions);
+          }
+          export function Icon({ name, ...rest }) {
+            return createElement("span", { "data-icon": name, ...rest });
+          }
+          export function IdentityVisual({ size, avatar }) {
+            return createElement("span", { "data-identity-visual": "true", "data-size": size, "data-has-avatar": avatar ? "true" : "false" });
+          }
+          export function SchemaForm({ identity }) {
+            return createElement("div", { "data-schema-form": identity });
+          }
+          export function SearchField({ value, placeholder, ...rest }) {
+            return createElement("input", { type: "search", value, readOnly: true, placeholder, "aria-label": rest["aria-label"] });
+          }
+          export function Select({ value, options = [], ...rest }) {
+            return createElement("select", { value, readOnly: true, "aria-label": rest["aria-label"] }, options.map(opt =>
+              createElement("option", { key: opt.value, value: opt.value }, opt.label)
+            ));
+          }
+          export function Stack({ children, fill, direction, align, justify, wrap, gap, ...rest }) {
+            return createElement("div", { ...(fill ? { "data-fill": "true" } : {}), ...rest }, children);
+          }
+          export function StatusBadge({ tone, children, ...rest }) {
+            return createElement("span", { "data-badge-tone": tone, ...rest }, children);
+          }
+          export function Text({ as = "span", children, ...rest }) {
+            return createElement(as, rest, children);
+          }`,
+      };
+    }
+    return next(url, context);
+  },
+});
+
+const mesh = await import("../dist/mesh-channels.js");
+const workspaceModel = await import("../dist/workspace-model.js");
+const { ChannelSidebar } = await import("../dist/pages/channel-sidebar.js");
+const { RemoteChannelDetailPane } = await import("../dist/pages/remote-channel-detail-pane.js");
+const { ChannelCreate } = await import("../dist/pages/create.js");
+const { ChannelConversationCatalog } = await import("../dist/conversation-catalog.js");
+hooks.deregister();
+
+const localAccount = {
+  connectionToken: "conn-shared-id",
+  adapterKind: "feishu",
+  displayName: "CordisX Channel 联调",
+  connectionState: "ready",
+  configurationState: "ready",
+  implementationStatus: "implemented",
+  generation: 2,
+  lastGoodRevision: 5,
+  inbound: { pending: 0, retrying: 0, deadLetter: 0 },
+  outbound: { pending: 0, retrying: 0, deadLetter: 0 },
+  availableOperations: ["connection.update", "connection.disable", "connection.reconnect"],
+};
+
+const remoteAccount = {
+  connectionToken: "conn-shared-id",
+  adapterKind: "feishu",
+  displayName: "Gear Feishu Bot",
+  connectionState: "ready",
+  configurationState: "ready",
+  implementationStatus: "implemented",
+  generation: 4,
+  lastGoodRevision: 9,
+  selectors: ["direct", "mentions"],
+  appId: "cli_gear_123",
+  inbound: { pending: 2, retrying: 0, deadLetter: 0 },
+  outbound: { pending: 1, retrying: 0, deadLetter: 0 },
+  availableOperations: ["connection.update", "connection.disable", "connection.reconnect", "logs.query"],
+};
+
+const multiNodes = [
+  {
+    nodeId: "node-local",
+    displayName: "MacBook",
+    isSelf: true,
+    online: true,
+    revision: 10,
+    availableOperations: ["target.credential.capture.create", "target.connection.create.simulator"],
+    accounts: [localAccount],
+    remoteWritable: true,
+  },
+  {
+    nodeId: "node-gear",
+    displayName: "gear-dev",
+    isSelf: false,
+    online: true,
+    revision: 4,
+    availableOperations: ["target.credential.capture.create"],
+    accounts: [remoteAccount],
+    remoteWritable: true,
+  },
+  {
+    nodeId: "node-offline",
+    displayName: "二介",
+    isSelf: false,
+    online: false,
+    revision: 0,
+    availableOperations: [],
+    accounts: [],
+    remoteWritable: false,
+  },
+];
+
+function createManagerStub() {
+  const snapshot = {
+    contract: "cordisx.channel-runtime-snapshot/v3",
+    schemaVersion: 3,
+    profileId: "profile-1",
+    hostGeneration: "gen-1",
+    revision: 10,
+    observedAt: "2026-01-01T00:00:00.000Z",
+    accounts: [localAccount],
+    bindings: [],
+    pendingAuthorizations: [],
+    availableOperations: ["target.credential.capture.create", "target.connection.create.simulator"],
+  };
+  return {
+    snapshot: () => snapshot,
+    subscribe: () => ({ dispose() {} }),
+    issue: async () => ({ status: "unavailable" }),
+    execute: async () => ({ status: "applied", revision: 11 }),
+    queryLogs: async () => ({ entries: [] }),
+    exportLogs: async () => ({ status: "created" }),
+  };
+}
+
+function baseProps(overrides = {}) {
+  return {
+    routeId: "channel:settings",
+    params: {},
+    signal: new AbortController().signal,
+    navigation: { navigate: async () => {}, back: async () => {} },
+    localization: { getSnapshot: () => ({ locale: "zh-CN" }) },
+    controls: { setHeaderActionLabel() {} },
+    manager: createManagerStub(),
+    notifications: { show() {} },
+    conversations: new ChannelConversationCatalog(),
+    locale: "zh-CN",
+    summaryAvailable: false,
+    snapshotOnly: false,
+    configurationOnly: false,
+    ...overrides,
+  };
+}
+
+test("buildDeviceNodes merges authoritative local snapshot and orders local first, online peers next, offline last", () => {
+  const overview = mesh.parseMeshChannelsOverview({
+    ok: true,
+    selfNodeId: "node-local",
+    nodes: [
+      { nodeId: "node-offline", displayName: "二介", isSelf: false, online: false, accounts: [] },
+      { nodeId: "node-gear", displayName: "gear-dev", isSelf: false, online: true, accounts: [remoteAccount] },
+      { nodeId: "node-local", displayName: "MacBook", isSelf: true, online: true, accounts: [] },
+    ],
+  });
+  const nodes = mesh.buildDeviceNodes(
+    [localAccount],
+    { revision: 10, availableOperations: ["target.connection.create.simulator"] },
+    overview,
+    "zh-CN",
+  );
+  assert.deepEqual(nodes.map(node => node.nodeId), ["node-local", "node-gear", "node-offline"]);
+  assert.equal(nodes[0].accounts.length, 1);
+  assert.equal(nodes[0].accounts[0].displayName, "CordisX Channel 联调");
+  assert.equal(mesh.formatDeviceGroupLabel(nodes[0], "zh-CN"), "本机 · MacBook");
+  assert.equal(mesh.formatDeviceGroupLabel(nodes[1], "zh-CN"), "gear-dev");
+});
+
+test("device grouping activates only when >= 2 devices exist and disambiguates identical tokens across nodes", () => {
+  assert.equal(workspaceModel.shouldGroupByDevice([multiNodes[0]]), false);
+  assert.equal(workspaceModel.shouldGroupByDevice(multiNodes), true);
+
+  assert.deepEqual(
+    workspaceModel.resolveSelectedDeviceConnection(multiNodes, undefined, undefined),
+    { nodeId: "node-local", connectionToken: "conn-shared-id" },
+  );
+  assert.deepEqual(
+    workspaceModel.resolveSelectedDeviceConnection(multiNodes, {
+      nodeId: "node-gear",
+      connectionToken: "conn-shared-id",
+    }),
+    { nodeId: "node-gear", connectionToken: "conn-shared-id" },
+  );
+
+  // Searching by device name matches that device's connections cleanly.
+  const byDevice = workspaceModel.filterDeviceNodes(multiNodes, "zh-CN", "gear-dev", "all");
+  assert.deepEqual(byDevice.map(group => group.node.nodeId), ["node-gear"]);
+  assert.equal(byDevice[0].accounts.length, 1);
+
+  // Unfiltered keeps all device groups including offline / empty peers for visibility and '+' creation.
+  const unfiltered = workspaceModel.filterDeviceNodes(multiNodes, "zh-CN", "", "all");
+  assert.equal(unfiltered.length, 3);
+});
+
+test("fetchMeshChannelsOverview uses /api/mesh/channels/overview and falls back cleanly to /api/mesh/nodes on 404", async () => {
+  const calls = [];
+  const overviewFetch = async url => {
+    calls.push(url);
+    if (url === "/api/mesh/channels/overview") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          selfNodeId: "node-local",
+          nodes: [
+            { nodeId: "node-local", displayName: "MacBook", isSelf: true, online: true, accounts: [] },
+            { nodeId: "node-gear", displayName: "gear-dev", isSelf: false, online: true, accounts: [remoteAccount] },
+          ],
+        }),
+      };
+    }
+    throw new Error("unexpected");
+  };
+  const overview = await mesh.fetchMeshChannelsOverview(undefined, overviewFetch);
+  assert.equal(overview?.supportsRemoteApi, true);
+  assert.equal(overview?.nodes.length, 2);
+  assert.deepEqual(calls, ["/api/mesh/channels/overview"]);
+
+  const fallbackCalls = [];
+  const fallbackFetch = async url => {
+    fallbackCalls.push(url);
+    if (url === "/api/mesh/channels/overview") return { ok: false, status: 404, json: async () => ({}) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        nodes: [
+          { nodeId: "node-local", displayName: "MacBook", isSelf: true, online: true },
+          { nodeId: "node-gear", displayName: "gear-dev", isSelf: false, online: true },
+        ],
+      }),
+    };
+  };
+  const fallback = await mesh.fetchMeshChannelsOverview(undefined, fallbackFetch);
+  assert.equal(fallback?.supportsRemoteApi, false);
+  assert.equal(fallback?.nodes.length, 2);
+  assert.deepEqual(fallbackCalls, ["/api/mesh/channels/overview", "/api/mesh/nodes"]);
+});
+
+test("remote Mesh mutation helpers send exact endpoints, methods, and payloads", async () => {
+  const requests = [];
+  const mockFetch = async (url, init) => {
+    requests.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+    if (url.includes("/logs?")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          entries: [{ entryId: "log-1", event: "connection.ready", level: "info", occurredAt: "2026-01-01T00:00:00Z" }],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, status: "applied", connectionToken: "conn-new-1", revision: 12 }),
+    };
+  };
+
+  const created = await mesh.createRemoteChannelConnection(
+    "node-gear",
+    {
+      platform: "feishu",
+      displayName: "Remote Bot",
+      selectors: ["direct", "mentions"],
+      appId: "cli_1",
+      appSecret: "sec_1",
+    },
+    undefined,
+    mockFetch,
+  );
+  assert.equal(created.ok, true);
+  assert.equal(created.connectionToken, "conn-new-1");
+  assert.equal(requests[0].url, "/api/mesh/nodes/node-gear/channels/connections");
+  assert.equal(requests[0].method, "POST");
+  assert.equal(requests[0].body.appId, "cli_1");
+
+  const updated = await mesh.updateRemoteChannelConnection(
+    "node-gear",
+    "conn-new-1",
+    { displayName: "Renamed Bot", selectors: ["direct", "group"] },
+    undefined,
+    mockFetch,
+  );
+  assert.equal(updated.ok, true);
+  assert.equal(requests[1].url, "/api/mesh/nodes/node-gear/channels/connections/conn-new-1");
+  assert.equal(requests[1].method, "PATCH");
+  assert.equal("appSecret" in requests[1].body, false);
+
+  const action = await mesh.runRemoteChannelAction(
+    "node-gear",
+    "conn-new-1",
+    "connection.reconnect",
+    undefined,
+    mockFetch,
+  );
+  assert.equal(action.ok, true);
+  assert.equal(requests[2].url, "/api/mesh/nodes/node-gear/channels/connections/conn-new-1/action");
+  assert.deepEqual(requests[2].body, { operation: "connection.reconnect" });
+
+  const logs = await mesh.queryRemoteChannelLogs("node-gear", "conn-new-1", { limit: 10 }, mockFetch);
+  assert.equal(logs.entries.length, 1);
+  assert.equal(requests[3].url, "/api/mesh/nodes/node-gear/channels/connections/conn-new-1/logs?limit=10");
+});
+
+test("ChannelSidebar renders flat list for 1 device and collapsible device groups with counts and '+' for >= 2 devices", () => {
+  const flatHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [localAccount],
+      totalCount: 1,
+      selectedToken: localAccount.connectionToken,
+      groupedByDevice: false,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canOpenSettings: true,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+    }),
+  );
+  assert.doesNotMatch(flatHtml, /data-device-group=/);
+  assert.match(flatHtml, /CordisX Channel 联调/);
+
+  const groupedHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [localAccount],
+      totalCount: 2,
+      selectedToken: remoteAccount.connectionToken,
+      selectedNodeId: "node-gear",
+      deviceGroups: multiNodes.map(node => ({ node, accounts: node.accounts })),
+      groupedByDevice: true,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canCreateOnDevice: node => node.online,
+      canOpenSettings: true,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+    }),
+  );
+  assert.match(groupedHtml, /data-grouped-by-device="true"/);
+  assert.match(groupedHtml, /data-device-group="node-local"/);
+  assert.match(groupedHtml, /data-device-group="node-gear"/);
+  assert.match(groupedHtml, /data-device-group="node-offline"/);
+  assert.match(groupedHtml, /本机 · MacBook/);
+  assert.match(groupedHtml, /gear-dev/);
+  assert.match(groupedHtml, /二介/);
+  assert.match(groupedHtml, /data-device-add="node-gear"/);
+  assert.match(groupedHtml, /disabled="" data-device-add="node-offline"/);
+  assert.match(groupedHtml, /data-selected="true" data-connection-token="conn-shared-id" data-node-id="node-gear"/);
+});
+
+test("RemoteChannelDetailPane renders remote header, device pill, tabs, form, and offline notice when peer is offline", () => {
+  const onlineHtml = renderToStaticMarkup(
+    createElement(RemoteChannelDetailPane, {
+      pageProps: baseProps(),
+      node: multiNodes[1],
+      account: remoteAccount,
+      activeTab: "configuration",
+      onSelectTab() {},
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onMutated() {},
+    }),
+  );
+  assert.match(onlineHtml, /data-channel-detail-remote="true"/);
+  assert.match(onlineHtml, /data-channel-detail-node="node-gear"/);
+  assert.match(onlineHtml, /gear-dev/);
+  assert.match(onlineHtml, /Gear Feishu Bot/);
+  assert.match(onlineHtml, /data-channel-tab="configuration"/);
+  assert.match(onlineHtml, /data-channel-tab="runtime"/);
+  assert.match(onlineHtml, /data-channel-tab="logs"/);
+  assert.match(onlineHtml, /data-channel-action="connection\.disable"/);
+  assert.match(onlineHtml, /data-schema-form="node-gear:conn-shared-id"/);
+  assert.doesNotMatch(onlineHtml, /cxc-remote-offline-note/);
+
+  const offlineHtml = renderToStaticMarkup(
+    createElement(RemoteChannelDetailPane, {
+      pageProps: baseProps(),
+      node: { ...multiNodes[1], online: false, remoteWritable: false },
+      account: remoteAccount,
+      activeTab: "runtime",
+      onSelectTab() {},
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onMutated() {},
+    }),
+  );
+  assert.match(offlineHtml, /cxc-remote-offline-note/);
+  assert.doesNotMatch(offlineHtml, /data-channel-action=/);
+  assert.match(offlineHtml, /data-field-list="true"/);
+});
+
+test("ChannelCreate shows target-device selector when multiple devices exist and omits it for single local device", () => {
+  const singleHtml = renderToStaticMarkup(
+    createElement(ChannelCreate, { ...baseProps(), devices: [multiNodes[0]] }),
+  );
+  assert.doesNotMatch(singleHtml, /data-channel-target-device="true"/);
+
+  const multiHtml = renderToStaticMarkup(
+    createElement(ChannelCreate, {
+      ...baseProps(),
+      devices: multiNodes,
+      initialTargetNodeId: "node-gear",
+    }),
+  );
+  assert.match(multiHtml, /data-channel-target-device="true"/);
+  assert.match(multiHtml, /data-target-node="node-gear"/);
+  assert.match(multiHtml, /本机 · MacBook/);
+  assert.match(multiHtml, /gear-dev/);
+  assert.match(multiHtml, /data-schema-form="channel-create:node-gear:cred"/);
+});
