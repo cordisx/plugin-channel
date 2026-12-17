@@ -63,3 +63,55 @@ export function createSchema(locale: string, platforms: readonly ChannelPlatform
     groupMode: groupMode(locale),
   }));
 }
+
+export function remoteConfigurationSchema(locale: string, credentialed: boolean) {
+  return hostSchema(Schema.object({
+    displayName: displayName(locale),
+    groupMode: groupMode(locale),
+    ...(credentialed
+      ? {
+        appId: Schema.string().extra("extra", {
+          label: copy(locale, "remote.app-id"),
+          cordisxForm: { icon: "host:key" },
+        }),
+        appSecret: Schema.string().role("secret").extra("extra", {
+          label: copy(locale, "remote.app-secret.replace"),
+          cordisxForm: { icon: "host:key" },
+        }).description(copy(locale, "remote.app-secret.keep-help")),
+        tenantId: Schema.string().extra("extra", {
+          label: copy(locale, "remote.tenant-id"),
+          cordisxForm: { icon: "host:hierarchy" },
+        }),
+      }
+      : {}),
+  }));
+}
+
+export function remoteCreateSchema(locale: string, platforms: readonly ChannelPlatform[], credentialed: boolean) {
+  return hostSchema(Schema.object({
+    platform: Schema.union(
+      platforms.map(platform => Schema.const(platform).extra("extra", { label: platformLabel(locale, platform) })),
+    ).required().role("radio").extra("extra", {
+      label: copy(locale, "create.platform"),
+      cordisxForm: { icon: "host:palette" },
+    }),
+    displayName: displayName(locale),
+    groupMode: groupMode(locale),
+    ...(credentialed
+      ? {
+        appId: Schema.string().required().pattern(/\S/u).extra("extra", {
+          label: copy(locale, "remote.app-id"),
+          cordisxForm: { icon: "host:key" },
+        }),
+        appSecret: Schema.string().required().pattern(/\S/u).role("secret").extra("extra", {
+          label: copy(locale, "remote.app-secret"),
+          cordisxForm: { icon: "host:key" },
+        }),
+        tenantId: Schema.string().extra("extra", {
+          label: copy(locale, "remote.tenant-id"),
+          cordisxForm: { icon: "host:hierarchy" },
+        }),
+      }
+      : {}),
+  }));
+}

@@ -10,6 +10,7 @@ import type {
 } from "@cordisx/protocol/channel-manager/v3";
 import { useEffect, useMemo, useSyncExternalStore } from "cordisx/react";
 import { copy } from "./locales.js";
+import { formatDeviceGroupLabel, type MeshChannelAccount, type MeshChannelNode } from "./mesh-channels.js";
 import { stateLabel } from "./model.js";
 import { platformLabel, searchText } from "./presentation.js";
 
@@ -29,8 +30,77 @@ export const CHANNEL_CONNECTION_STATES = [
 const SELECTION_STORAGE_KEY = "cordisx.channel.workspace.selection/v1";
 
 export interface StoredChannelSelection {
+  readonly nodeId?: string;
   readonly connectionToken?: string;
   readonly tab?: ChannelDetailTab;
+}
+
+export interface ChannelConnectionSelection {
+  readonly nodeId: string;
+  readonly connectionToken: string;
+}
+
+export function selectionKey(nodeId: string, connectionToken: string): string {
+  return `${nodeId}::${connectionToken}`;
+}
+
+export function shouldGroupByDevice(nodes: readonly Pick<MeshChannelNode, "nodeId">[]): boolean {
+  return nodes.length >= 2;
+}
+
+export function resolveSelectedDeviceConnection(
+  nodes: readonly MeshChannelNode[],
+  requested: Partial<ChannelConnectionSelection> | undefined,
+  stored?: StoredChannelSelection,
+): ChannelConnectionSelection | undefined {
+  const findExact = (nodeId: string | undefined, connectionToken: string | undefined) => {
+    if (!connectionToken) return undefined;
+    if (nodeId) {
+      const node = nodes.find(candidate => candidate.nodeId === nodeId);
+      if (node?.accounts.some(account => account.connectionToken === connectionToken)) {
+        return { nodeId: node.nodeId, connectionToken };
+      }
+    }
+    const fallbackNode = nodes.find(node => node.accounts.some(account => account.connectionToken === connectionToken));
+    return fallbackNode ? { nodeId: fallbackNode.nodeId, connectionToken } : undefined;
+  };
+  const explicit = findExact(requested?.nodeId, requested?.connectionToken);
+  if (explicit) return explicit;
+  const persisted = findExact(stored?.nodeId, stored?.connectionToken);
+  if (persisted) return persisted;
+  for (const node of nodes) {
+    const first = node.accounts[0];
+    if (first) return { nodeId: node.nodeId, connectionToken: first.connectionToken };
+  }
+  return undefined;
+}
+
+export interface FilteredDeviceGroup {
+  readonly node: MeshChannelNode;
+  readonly accounts: readonly MeshChannelAccount[];
+}
+
+export function filterDeviceNodes(
+  nodes: readonly MeshChannelNode[],
+  locale: string,
+  query: string,
+  stateFilter: ChannelStateFilter,
+): readonly FilteredDeviceGroup[] {
+  const needle = searchText(query);
+  const filtering = needle !== "" || stateFilter !== "all";
+  const groups: FilteredDeviceGroup[] = [];
+  for (const node of nodes) {
+    const deviceLabel = formatDeviceGroupLabel(node, locale);
+    const deviceMatchesQuery = needle !== ""
+      && searchText(`${deviceLabel} ${node.displayName} ${node.nodeId}`).includes(needle);
+    const accounts = deviceMatchesQuery
+      ? filterChannelAccounts(node.accounts, locale, "", stateFilter)
+      : filterChannelAccounts(node.accounts, locale, query, stateFilter);
+    if (!filtering || accounts.length > 0 || (deviceMatchesQuery && stateFilter === "all")) {
+      groups.push({ node, accounts });
+    }
+  }
+  return groups;
 }
 
 function isDetailTab(value: unknown): value is ChannelDetailTab {
@@ -149,12 +219,16 @@ export function readStoredSelection(storage?: Pick<Storage, "getItem"> | null): 
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return {};
+    const nodeId = typeof Reflect.get(parsed, "nodeId") === "string"
+      ? (Reflect.get(parsed, "nodeId") as string)
+      : undefined;
     const connectionToken = typeof Reflect.get(parsed, "connectionToken") === "string"
       ? (Reflect.get(parsed, "connectionToken") as string)
       : undefined;
     const rawTab: unknown = Reflect.get(parsed, "tab");
     const tab = isDetailTab(rawTab) ? rawTab : undefined;
     return {
+      ...(nodeId === undefined ? {} : { nodeId }),
       ...(connectionToken === undefined ? {} : { connectionToken }),
       ...(tab === undefined ? {} : { tab }),
     };
