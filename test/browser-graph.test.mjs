@@ -16,6 +16,7 @@ test("the indexed browser graph keeps Channel styles in verified initial resourc
   const css = await readFile(new URL(sheet.path, root));
   assert.equal(`sha256:${createHash("sha256").update(css).digest("hex")}`, sheet.digest);
   assert.match(css.toString("utf8"), /\.cxc-channel-react\s*\{/);
+  assert.match(css.toString("utf8"), /\.cxc-workspace-root\s*\{/);
   assert.match(css.toString("utf8"), /display\s*:\s*flex/);
   const graphModule = await readFile(new URL(artifact.entry, root), "utf8");
   // The same entry retains a fallback for older Hosts that bundle it as an IIFE.

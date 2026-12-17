@@ -27,14 +27,14 @@ export function ChannelConfiguration(props: ChannelPageProps) {
   const account = accountByToken(snapshot, routeToken(props.params.connectionToken));
   if (account === undefined) {
     return (
-      <ChannelShell status="unavailable">
+      <ChannelShell status="unavailable" embedded={props.embedded}>
         <EmptyState title={copy(props.locale, "accounts.empty")} />
       </ChannelShell>
     );
   }
   if (typeof (props.manager as Partial<ChannelManagerV8>).mountConnectionConfigurationForm === "function") {
     return (
-      <ChannelShell status={account.implementationStatus}>
+      <ChannelShell status={account.implementationStatus} embedded={props.embedded}>
         <ChannelConnectionConfigurationForm
           key={`${account.connectionToken}:${
             account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING" ? "pending" : "resolved"
@@ -47,7 +47,7 @@ export function ChannelConfiguration(props: ChannelPageProps) {
   }
   if (props.configurationOnly) {
     return (
-      <ChannelShell status="unavailable">
+      <ChannelShell status="unavailable" embedded={props.embedded}>
         <EmptyState title={copy(props.locale, "configuration.form-unavailable")} />
       </ChannelShell>
     );
@@ -173,18 +173,20 @@ function ConnectionConfiguration(
   };
 
   return (
-    <ChannelShell status={account.implementationStatus}>
+    <ChannelShell status={account.implementationStatus} embedded={props.embedded}>
       <Stack gap="medium" data-channel-page="detail" data-channel-detail={account.connectionToken}>
-        <Stack direction="row" align="center" justify="space-between" wrap gap="small">
-          {props.summaryAvailable ? null : (
-            <Stack direction="row" align="center" gap="small">
-              <StatusBadge tone={stateTone(account.connectionState)}>
-                {stateLabel(props.locale, account.connectionState)}
-              </StatusBadge>
-              <Text tone="muted">{platformLabel(props.locale, account.adapterKind)}</Text>
+        {props.summaryAvailable || props.embedded
+          ? null
+          : (
+            <Stack direction="row" align="center" justify="space-between" wrap gap="small">
+              <Stack direction="row" align="center" gap="small">
+                <StatusBadge tone={stateTone(account.connectionState)}>
+                  {stateLabel(props.locale, account.connectionState)}
+                </StatusBadge>
+                <Text tone="muted">{platformLabel(props.locale, account.adapterKind)}</Text>
+              </Stack>
             </Stack>
           )}
-        </Stack>
         {typeof (props.manager as Partial<ChannelManagerV7>).mountCredentialForm === "function"
           ? <ChannelCredential {...props} connectionToken={account.connectionToken} />
           : (

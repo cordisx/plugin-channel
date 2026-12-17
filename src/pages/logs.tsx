@@ -17,7 +17,7 @@ export function ChannelLogs(props: ChannelPageProps) {
   const account = accountByToken(snapshot, routeToken(props.params.connectionToken));
   if (account === undefined) {
     return (
-      <ChannelShell status="unavailable">
+      <ChannelShell status="unavailable" embedded={props.embedded}>
         <EmptyState title={copy(props.locale, "accounts.empty")} />
       </ChannelShell>
     );
@@ -112,7 +112,7 @@ function ConnectionLogs(
   );
 
   return (
-    <ChannelShell status={account.implementationStatus}>
+    <ChannelShell status={account.implementationStatus} embedded={props.embedded}>
       <Stack
         fill
         gap="small"

@@ -102,7 +102,7 @@ function ConversationList(props: ChannelPageProps & { readonly manager: ChannelM
     searchText([item.name, copy(props.locale, `conversation.kind.${item.kind}`)].join(" ")).includes(needle)
   );
   return (
-    <ChannelShell status="implemented">
+    <ChannelShell status="implemented" embedded={props.embedded}>
       <Stack fill gap="small" data-channel-conversations={token}>
         <FilterToolbar
           aria-label={copy(props.locale, "conversations")}

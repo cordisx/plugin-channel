@@ -10,7 +10,7 @@ export function ChannelRuntime(props: ChannelPageProps) {
   const account = accountByToken(snapshot, routeToken(props.params.connectionToken));
   if (account === undefined) {
     return (
-      <ChannelShell status="unavailable">
+      <ChannelShell status="unavailable" embedded={props.embedded}>
         <EmptyState title={copy(props.locale, "accounts.empty")} />
       </ChannelShell>
     );
@@ -44,7 +44,7 @@ export function ChannelRuntime(props: ChannelPageProps) {
     }]),
   ];
   return (
-    <ChannelShell status={account.implementationStatus}>
+    <ChannelShell status={account.implementationStatus} embedded={props.embedded}>
       <Stack gap="medium" data-channel-page="detail" data-channel-detail={account.connectionToken}>
         {props.summaryAvailable ? null : (
           <FieldList
