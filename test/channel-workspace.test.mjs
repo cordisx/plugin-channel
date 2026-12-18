@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
@@ -222,29 +223,50 @@ test("workspace model auto-selects first connection, respects explicit/stored se
   assert.equal(workspaceModel.resolveSelectedConnectionToken([], undefined, "conn-feishu-1"), undefined);
 });
 
-test("workspace model filters accounts by display name, platform, state label, and state filter", () => {
-  assert.equal(workspaceModel.filterChannelAccounts(sampleAccounts, "zh-CN", "", "all").length, 3);
+test("workspace model filters accounts by display name, accountName, appId, platform, state label, and state filter", () => {
+  const accountsWithAppId = [
+    { ...sampleAccounts[0], appId: "cli_a999_feishu" },
+    sampleAccounts[1],
+    sampleAccounts[2],
+  ];
+  assert.equal(workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "", "all").length, 3);
   assert.deepEqual(
-    workspaceModel.filterChannelAccounts(sampleAccounts, "zh-CN", "联调", "all").map(a => a.connectionToken),
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "联调", "all").map(a => a.connectionToken),
     ["conn-feishu-1"],
   );
   assert.deepEqual(
-    workspaceModel.filterChannelAccounts(sampleAccounts, "zh-CN", "飞书", "all").map(a => a.connectionToken),
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "Bot One", "all").map(a => a.connectionToken),
+    ["conn-feishu-1"],
+  );
+  assert.deepEqual(
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "cli_a999", "all").map(a => a.connectionToken),
+    ["conn-feishu-1"],
+  );
+  assert.deepEqual(
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "飞书", "all").map(a => a.connectionToken),
     ["conn-feishu-1", "conn-pending-3"],
   );
   assert.deepEqual(
-    workspaceModel.filterChannelAccounts(sampleAccounts, "zh-CN", "待识别租户", "all").map(a => a.connectionToken),
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "en", "飞书", "all").map(a => a.connectionToken),
+    ["conn-feishu-1", "conn-pending-3"],
+  );
+  assert.deepEqual(
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "待识别租户", "all").map(a => a.connectionToken),
     ["conn-pending-3"],
   );
   assert.deepEqual(
-    workspaceModel.filterChannelAccounts(sampleAccounts, "zh-CN", "", "disabled").map(a => a.connectionToken),
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "", "disabled").map(a => a.connectionToken),
     ["conn-lark-2"],
   );
   assert.deepEqual(
-    workspaceModel.filterChannelAccounts(sampleAccounts, "zh-CN", "lark", "disabled").map(a => a.connectionToken),
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "", "error").map(a => a.connectionToken),
+    ["conn-pending-3"],
+  );
+  assert.deepEqual(
+    workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "lark", "disabled").map(a => a.connectionToken),
     ["conn-lark-2"],
   );
-  assert.equal(workspaceModel.filterChannelAccounts(sampleAccounts, "zh-CN", "nomatch", "all").length, 0);
+  assert.equal(workspaceModel.filterChannelAccounts(accountsWithAppId, "zh-CN", "nomatch", "all").length, 0);
 });
 
 test("workspace model enforces visible tabs and status formatting across presentation modes", () => {
@@ -462,6 +484,7 @@ test("ChannelSidebar renders inline header when headerHosted is false, collapsib
       onQueryChange() {},
       stateFilter: "ready",
       onStateFilterChange() {},
+      defaultFilterTrayOpen: true,
       searchOpen: true,
       headerHosted: true,
       canCreate: true,
@@ -473,8 +496,35 @@ test("ChannelSidebar renders inline header when headerHosted is false, collapsib
   );
   assert.doesNotMatch(expandedSearchHtml, /cxc-sidebar-header/);
   assert.match(expandedSearchHtml, /data-channel-sidebar-search="true"/);
-  assert.match(expandedSearchHtml, /data-icon="host:filter"/);
+  assert.match(expandedSearchHtml, /data-channel-filter-toggle="true"/);
+  assert.match(expandedSearchHtml, /data-filter-glyph="filter"/);
+  assert.match(expandedSearchHtml, /data-channel-filter-tray="true"/);
+  assert.match(expandedSearchHtml, /data-channel-filter-reset="true"/);
   assert.match(expandedSearchHtml, /已连接/);
+
+  const collapsedChipHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [sampleAccounts[2]],
+      totalCount: 3,
+      selectedToken: "conn-pending-3",
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "error",
+      onStateFilterChange() {},
+      searchOpen: false,
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canOpenSettings: true,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+    }),
+  );
+  assert.doesNotMatch(collapsedChipHtml, /data-channel-sidebar-search="true"/);
+  assert.match(collapsedChipHtml, /data-channel-active-filter-chips="true"/);
+  assert.match(collapsedChipHtml, /data-active-filter-id="state"/);
+  assert.match(collapsedChipHtml, /异常/);
 });
 
 test("ChannelDetailPane renders narrow back button, desktop expand button, and embedded child body without duplicate styles", () => {
@@ -560,7 +610,64 @@ test("settings page metadata declares contentInset none, search header action, a
     rejectSearchIcon = true;
     apply(ctx);
     assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["create", "policy"]);
+    for (const dispose of effects.splice(0).reverse()) dispose();
+    pages.clear();
+
+    // Standalone Web Manager / restricted service mode ALSO registers read-only search header action.
+    rejectSearchIcon = false;
+    const restrictedCtx = {
+      ...ctx,
+      channelManager: {
+        forOwnPresentationService() {
+          return {
+            ...createManager(),
+            presentationCapabilities: () => ({
+              contract: "cordisx.channel-manager-presentation-capabilities/v1",
+              schemaVersion: 1,
+              mode: "snapshot-only",
+            }),
+          };
+        },
+      },
+    };
+    apply(restrictedCtx);
+    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["search"]);
+    assert.equal(pages.get("settings").headerActions[0].icon, "host:search");
+    assert.equal(pages.get("settings").headerActions[0].command.id, "toggle-search");
+    for (const dispose of effects.splice(0).reverse()) dispose();
+    pages.clear();
+
+    rejectSearchIcon = true;
+    apply(restrictedCtx);
+    assert.deepEqual(pages.get("settings").headerActions, []);
   } finally {
     for (const dispose of effects.reverse()) dispose();
   }
+});
+
+test("channel sidebar CSS uses canonical CordisX raised sidebar surface and aligns filter controls with Conversations #125", () => {
+  const workspaceCss = readFileSync(new URL("../src/channel-workspace.css", import.meta.url), "utf8");
+  const filterCss = readFileSync(new URL("../src/channel-sidebar-filter.css", import.meta.url), "utf8");
+
+  // Canonical sidebar surface contract (aligned with Host .cxr-sidebar & Conversations)
+  assert.match(workspaceCss, /\.cxc-sidebar\s*\{[^}]*background:\s*var\(--cx-surface-raised\);/s);
+  assert.match(
+    workspaceCss,
+    /\.cxc-workspace-sidebar-shell\s*\{[^}]*border-inline-end:\s*1px solid var\(--cx-border\);/s,
+  );
+  assert.match(workspaceCss, /\.cxc-tree-status-dot\s*\{[^}]*var\(--cx-surface-raised,/s);
+  assert.match(workspaceCss, /\.cxc-sidebar-icon-btn,\s*\.cxc-detail-icon-btn\s*\{[^}]*border:\s*0;/s);
+
+  // Filter tray geometry aligned pixel-for-pixel with Conversations #125
+  assert.match(filterCss, /\.cxc-sft-select-wrap\s*\{[^}]*display:\s*grid;[^}]*minmax\(0,\s*1fr\)/s);
+  assert.match(filterCss, /\.cxc-sft-row-icon\s*\{[^}]*width:\s*var\(--cx-sidebar-icon-size,\s*16px\)/s);
+  assert.match(
+    filterCss,
+    /\.cxc-sft-select-trigger\s*\{[^}]*height:\s*var\(--cx-header-control-size,\s*32px\)/s,
+  );
+  assert.match(
+    filterCss,
+    /\.cxc-sft-select-trigger\s*\{[^}]*padding-inline(?:-start)?:\s*calc\([^)]*--cx-sidebar-axis-start/s,
+  );
+  assert.match(filterCss, /\.cxc-sft-select-trigger\s*\{[^}]*width:\s*100%/s);
 });

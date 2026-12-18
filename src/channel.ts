@@ -604,14 +604,10 @@ export function apply(ctx: Context): void {
             ),
             includeSearch ? mountWithHostSearch : mount,
           );
-        if (!restricted) {
-          try {
-            disposeListPage = registerSettingsPage(true);
-          } catch {
-            // Older Hosts reject `host:search`; fall back to standard header actions without it.
-            disposeListPage = registerSettingsPage(false);
-          }
-        } else {
+        try {
+          disposeListPage = registerSettingsPage(true);
+        } catch {
+          // Older Hosts reject `host:search`; fall back to standard header actions without it.
           disposeListPage = registerSettingsPage(false);
         }
         listCanCreate = canCreate;

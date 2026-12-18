@@ -15,7 +15,8 @@ import { stateLabel } from "./model.js";
 import { platformLabel, searchText } from "./presentation.js";
 
 export type ChannelDetailTab = "configuration" | "runtime" | "logs" | "sessions";
-export type ChannelStateFilter = "all" | ChannelManagerAccountV3["connectionState"];
+export type ChannelStateFilter = "all" | "error" | ChannelManagerAccountV3["connectionState"];
+export type ChannelDeviceFilter = "all" | string;
 export type ChannelConnectionDotTone = "ready" | "starting" | "retrying" | "unavailable" | "inactive";
 
 export const CHANNEL_CONNECTION_STATES = [
@@ -25,6 +26,13 @@ export const CHANNEL_CONNECTION_STATES = [
   "disabled",
   "stopped",
   "unavailable",
+] as const;
+
+export const CHANNEL_STATE_FILTER_OPTIONS = [
+  "ready",
+  "starting",
+  "disabled",
+  "error",
 ] as const;
 
 const SELECTION_STORAGE_KEY = "cordisx.channel.workspace.selection/v1";
@@ -86,18 +94,21 @@ export function filterDeviceNodes(
   locale: string,
   query: string,
   stateFilter: ChannelStateFilter,
+  deviceFilter: ChannelDeviceFilter = "all",
 ): readonly FilteredDeviceGroup[] {
   const needle = searchText(query);
-  const filtering = needle !== "" || stateFilter !== "all";
+  const hasDeviceFilter = deviceFilter !== "all";
+  const filteringAccounts = needle !== "" || stateFilter !== "all";
   const groups: FilteredDeviceGroup[] = [];
   for (const node of nodes) {
+    if (hasDeviceFilter && node.nodeId !== deviceFilter) continue;
     const deviceLabel = formatDeviceGroupLabel(node, locale);
     const deviceMatchesQuery = needle !== ""
       && searchText(`${deviceLabel} ${node.displayName} ${node.nodeId}`).includes(needle);
     const accounts = deviceMatchesQuery
       ? filterChannelAccounts(node.accounts, locale, "", stateFilter)
       : filterChannelAccounts(node.accounts, locale, query, stateFilter);
-    if (!filtering || accounts.length > 0 || (deviceMatchesQuery && stateFilter === "all")) {
+    if (!filteringAccounts || accounts.length > 0 || (deviceMatchesQuery && stateFilter === "all")) {
       groups.push({ node, accounts });
     }
   }
@@ -183,22 +194,48 @@ export function resolveSelectedConnectionToken(
   return accounts[0]?.connectionToken;
 }
 
-export function filterChannelAccounts(
-  accounts: readonly ChannelManagerAccountV4[],
+export function matchesChannelStateFilter(
+  account: Pick<ChannelManagerAccountV3, "connectionState" | "lastErrorCode">,
+  stateFilter: ChannelStateFilter,
+): boolean {
+  if (stateFilter === "all") return true;
+  if (stateFilter === "error") {
+    return account.connectionState === "unavailable"
+      || account.connectionState === "retrying"
+      || account.connectionState === "stopped"
+      || (account.connectionState !== "ready"
+        && account.connectionState !== "disabled"
+        && Boolean(account.lastErrorCode));
+  }
+  return account.connectionState === stateFilter;
+}
+
+export function stateFilterLabel(locale: string, stateFilter: ChannelStateFilter): string {
+  if (stateFilter === "all") return copy(locale, "filter.all-states");
+  if (stateFilter === "error") return copy(locale, "state.error");
+  return copy(locale, `state.${stateFilter}`);
+}
+
+export function filterChannelAccounts<T extends ChannelManagerAccountV4 & { readonly appId?: string }>(
+  accounts: readonly T[],
   locale: string,
   query: string,
   stateFilter: ChannelStateFilter,
-): readonly ChannelManagerAccountV4[] {
+): readonly T[] {
   const needle = searchText(query);
   return accounts.filter(account => {
-    if (stateFilter !== "all" && account.connectionState !== stateFilter) return false;
+    if (!matchesChannelStateFilter(account, stateFilter)) return false;
     if (needle === "") return true;
+    const appId = typeof account.appId === "string" ? account.appId : "";
     const haystack = searchText([
       connectionDisplayName(account, locale),
       account.accountName ?? "",
       platformLabel(locale, account.adapterKind),
+      platformLabel("zh-CN", account.adapterKind),
+      platformLabel("en", account.adapterKind),
       account.adapterKind,
       connectionStateSummary(account, locale),
+      appId,
     ].join(" "));
     return haystack.includes(needle);
   });

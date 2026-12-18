@@ -76,7 +76,9 @@ test("snapshot-only presentation registers only read-only account status surface
     assert.deepEqual([...routes.keys()].sort(), ["runtime", "settings"]);
     assert.deepEqual([...pages.keys()].sort(), ["runtime", "settings"]);
     assert.equal(pages.get("settings").icon, "host:hierarchy");
-    assert.deepEqual(pages.get("settings").headerActions, []);
+    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["search"]);
+    assert.equal(pages.get("settings").headerActions[0].icon, "host:search");
+    assert.equal(pages.get("settings").headerActions[0].command.id, "toggle-search");
     assert.deepEqual([...commands.keys()], []);
     const projection = projections.at(-1);
     assert.deepEqual(projection.declarations.map(item => item.route.id).sort(), ["runtime", "settings"]);
@@ -156,7 +158,7 @@ test("configuration-only presentation exposes the existing form and status witho
     apply(ctx);
     assert.deepEqual([...routes.keys()].sort(), ["configuration", "runtime", "settings"]);
     assert.deepEqual([...pages.keys()].sort(), ["configuration", "runtime", "settings"]);
-    assert.deepEqual(pages.get("settings").headerActions, []);
+    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["search"]);
     assert.equal(pages.get("configuration").headerActions, undefined);
     assert.deepEqual([...commands.keys()], []);
     const declarations = projections.at(-1).declarations;
@@ -341,8 +343,8 @@ test("configuration-only creation is shown only when the Host advertises it", ()
     apply(ctx);
     assert.deepEqual([...routes.keys()].sort(), ["configuration", "create", "runtime", "settings"]);
     assert.deepEqual([...commands.keys()], ["open-create"]);
-    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["create"]);
-    assert.equal(pages.get("settings").headerActions[0].disabled.value, false);
+    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["search", "create"]);
+    assert.equal(pages.get("settings").headerActions[1].disabled.value, false);
     assert.ok(projections.at(-1).declarations.some(item => item.route.id === "create"));
   } finally {
     for (const dispose of effects.reverse()) dispose();
@@ -386,7 +388,7 @@ test("configuration-only control reuses the header toggle without exposing recon
     apply(ctx);
     assert.deepEqual([...routes.keys()].sort(), ["configuration", "runtime", "settings"]);
     assert.deepEqual(pages.get("configuration").headerActions.map(action => action.id), ["connection-toggle"]);
-    assert.deepEqual(pages.get("settings").headerActions, []);
+    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["search"]);
     for (const dispose of effects.splice(0).reverse()) dispose();
     pages.clear();
     routes.clear();
@@ -494,7 +496,7 @@ test("an invalid configuration facade cannot fall back to standard controls", ()
   try {
     apply(ctx);
     assert.deepEqual([...routes.keys()].sort(), ["runtime", "settings"]);
-    assert.deepEqual(pages.get("settings").headerActions, []);
+    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["search"]);
     assert.deepEqual([...commands.keys()], []);
   } finally {
     for (const dispose of effects.reverse()) dispose();

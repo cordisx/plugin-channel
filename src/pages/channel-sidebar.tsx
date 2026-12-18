@@ -1,7 +1,7 @@
 import type { BrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "cordisx/react";
-import { Button, Icon, SearchField, Select } from "cordisx/ui";
+import { Button, Icon } from "cordisx/ui";
 import {
   type HostBrandIconComponent,
   type HostIconButtonComponent,
@@ -13,7 +13,7 @@ import { copy } from "../locales.js";
 import { formatDeviceGroupLabel, type MeshChannelNode } from "../mesh-channels.js";
 import { channelPlatformIcon } from "../platform-icons.js";
 import {
-  CHANNEL_CONNECTION_STATES,
+  type ChannelDeviceFilter,
   type ChannelStateFilter,
   connectionDisplayName,
   connectionStatusTone,
@@ -23,12 +23,14 @@ import {
   selectionKey,
   writeCollapsedDevices,
 } from "../workspace-model.js";
+import { ChannelSidebarActiveFilters, ChannelSidebarSearchPanel } from "./channel-sidebar-filter.js";
 
 export interface ChannelSidebarProps {
   readonly accounts: readonly ChannelManagerAccountV4[];
   readonly totalCount: number;
   readonly selectedToken: string | undefined;
   readonly selectedNodeId?: string | undefined;
+  readonly devices?: readonly MeshChannelNode[] | undefined;
   readonly deviceGroups?: readonly FilteredDeviceGroup[] | undefined;
   readonly groupedByDevice?: boolean | undefined;
   readonly locale: string;
@@ -36,6 +38,9 @@ export interface ChannelSidebarProps {
   readonly onQueryChange: (next: string) => void;
   readonly stateFilter: ChannelStateFilter;
   readonly onStateFilterChange: (next: ChannelStateFilter) => void;
+  readonly deviceFilter?: ChannelDeviceFilter | undefined;
+  readonly onDeviceFilterChange?: ((next: ChannelDeviceFilter) => void) | undefined;
+  readonly defaultFilterTrayOpen?: boolean | undefined;
   readonly searchOpen?: boolean | undefined;
   readonly onSearchOpenChange?: ((open: boolean) => void) | undefined;
   readonly headerHosted: boolean;
@@ -198,6 +203,7 @@ export function ChannelSidebar({
   totalCount,
   selectedToken,
   selectedNodeId,
+  devices,
   deviceGroups,
   groupedByDevice = false,
   locale,
@@ -205,6 +211,9 @@ export function ChannelSidebar({
   onQueryChange,
   stateFilter,
   onStateFilterChange,
+  deviceFilter = "all",
+  onDeviceFilterChange,
+  defaultFilterTrayOpen = false,
   searchOpen: controlledSearchOpen,
   onSearchOpenChange,
   headerHosted,
@@ -228,7 +237,7 @@ export function ChannelSidebar({
     onSearchOpenChange?.(next);
   };
 
-  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterTrayOpen, setFilterTrayOpen] = useState(defaultFilterTrayOpen);
   const [collapsedDevices, setCollapsedDevices] = useState<Readonly<Record<string, boolean>>>(() =>
     readCollapsedDevices()
   );
@@ -238,8 +247,9 @@ export function ChannelSidebar({
   const trimmedQuery = query.trim();
   const hasTextFilter = trimmedQuery !== "";
   const hasStateFilter = stateFilter !== "all";
-  const hasFilter = hasTextFilter || hasStateFilter;
-  const showStateSelect = filterOpen || hasStateFilter;
+  const hasDeviceFilter = groupedByDevice && deviceFilter !== "all";
+  const hasFilter = hasTextFilter || hasStateFilter || hasDeviceFilter;
+  const availableDevices = devices ?? deviceGroups?.map(group => group.node);
 
   useEffect(() => {
     if (!searchOpen || typeof requestAnimationFrame !== "function") return;
@@ -248,14 +258,6 @@ export function ChannelSidebar({
     });
     return () => cancelAnimationFrame(frame);
   }, [searchOpen]);
-
-  const stateOptions = [
-    { value: "all", label: copy(locale, "filter.all-states") },
-    ...CHANNEL_CONNECTION_STATES.map(state => ({
-      value: state,
-      label: copy(locale, `state.${state}`),
-    })),
-  ];
 
   const isDeviceExpanded = (nodeId: string): boolean => hasFilter || !collapsedDevices[nodeId];
 
@@ -313,12 +315,8 @@ export function ChannelSidebar({
   const clearFilters = () => {
     onQueryChange("");
     onStateFilterChange("all");
+    onDeviceFilterChange?.("all");
   };
-
-  const activeFilterSummary = [
-    ...(hasTextFilter ? [trimmedQuery] : []),
-    ...(hasStateFilter ? [copy(locale, `state.${stateFilter}`)] : []),
-  ].join(" · ");
 
   const renderConnectionLeaf = (account: ChannelManagerAccountV4, nodeId: string | undefined) => {
     const rowKey = nodeId === undefined ? account.connectionToken : selectionKey(nodeId, account.connectionToken);
@@ -552,88 +550,42 @@ export function ChannelSidebar({
 
       {searchOpen
         ? (
-          <div
-            ref={searchPanelRef}
-            className="cxc-list-search-panel"
-            data-channel-sidebar-search="true"
-            onKeyDown={event => {
-              if (event.key !== "Escape") return;
-              event.preventDefault();
-              event.stopPropagation();
-              if (filterOpen) {
-                setFilterOpen(false);
-                return;
-              }
-              setSearchOpen(false);
-            }}
-          >
-            <div className="cxc-list-search-row">
-              <div className="cxc-list-search-field">
-                <SearchField
-                  value={query}
-                  onChange={onQueryChange}
-                  clearable
-                  clearLabel={copy(locale, "search.clear")}
-                  placeholder={copy(locale, "search.connections")}
-                  aria-label={copy(locale, "search.connections")}
-                />
-              </div>
-              <ToolbarIconAction
-                HostIconButton={HostIconButton}
-                icon={<Icon name="host:filter" className="cxc-toolbar-icon" />}
-                label={copy(locale, "filter.state")}
-                className="cxc-list-filter-toggle-btn"
-                active={showStateSelect || hasStateFilter}
-                ariaExpanded={showStateSelect}
-                ariaPressed={showStateSelect || hasStateFilter}
-                dataFilterActive={hasStateFilter}
-                onClick={() => setFilterOpen(current => !current)}
-              />
-            </div>
-            {showStateSelect
-              ? (
-                <div className="cxc-list-filter-tray">
-                  <Select
-                    density="compact"
-                    aria-label={copy(locale, "filter.state")}
-                    value={stateFilter}
-                    options={stateOptions}
-                    onChange={value => onStateFilterChange(value as ChannelStateFilter)}
-                  />
-                </div>
-              )
-              : null}
-          </div>
+          <ChannelSidebarSearchPanel
+            locale={locale}
+            query={query}
+            onQueryChange={onQueryChange}
+            stateFilter={stateFilter}
+            onStateFilterChange={onStateFilterChange}
+            devices={availableDevices}
+            groupedByDevice={groupedByDevice}
+            deviceFilter={deviceFilter}
+            onDeviceFilterChange={onDeviceFilterChange}
+            filterTrayOpen={filterTrayOpen}
+            onFilterTrayOpenChange={setFilterTrayOpen}
+            onCloseSearch={() => setSearchOpen(false)}
+            searchPanelRef={searchPanelRef}
+          />
         )
         : null}
 
-      {!searchOpen && hasFilter
-        ? (
-          <div className="cxc-list-active-filter" data-channel-active-filter="true">
-            <button
-              type="button"
-              className="cxc-active-filter-pill"
-              aria-label={`${copy(locale, "filter.active")}: ${activeFilterSummary}`}
-              title={`${copy(locale, "filter.active")}: ${activeFilterSummary}`}
-              onClick={() => setSearchOpen(true)}
-            >
-              <Icon name="search" className="cxc-active-filter-icon" />
-              <span className="cxc-active-filter-text">
-                {copy(locale, "filter.active")}: {activeFilterSummary}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="cxc-active-filter-clear"
-              aria-label={copy(locale, "filter.clear")}
-              title={copy(locale, "filter.clear")}
-              onClick={clearFilters}
-            >
-              <Icon name="host:close" className="cxc-active-filter-icon" />
-            </button>
-          </div>
-        )
-        : null}
+      <ChannelSidebarActiveFilters
+        locale={locale}
+        searchOpen={searchOpen}
+        filterTrayOpen={filterTrayOpen}
+        query={query}
+        onClearQuery={() => onQueryChange("")}
+        stateFilter={stateFilter}
+        onClearStateFilter={() => onStateFilterChange("all")}
+        deviceFilter={deviceFilter}
+        devices={availableDevices}
+        groupedByDevice={groupedByDevice}
+        onClearDeviceFilter={onDeviceFilterChange ? () => onDeviceFilterChange("all") : undefined}
+        onOpenSearch={() => setSearchOpen(true)}
+        onOpenFilterTray={() => {
+          setSearchOpen(true);
+          setFilterTrayOpen(true);
+        }}
+      />
 
       <div className="cxc-sidebar-list" data-channel-connection-list="true">
         {groupedByDevice && deviceGroups

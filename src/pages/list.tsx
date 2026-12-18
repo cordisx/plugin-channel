@@ -24,6 +24,7 @@ import { ChannelShell } from "../shell.js";
 import {
   type ChannelConnectionSelection,
   type ChannelDetailTab,
+  type ChannelDeviceFilter,
   type ChannelStateFilter,
   filterChannelAccounts,
   filterDeviceNodes,
@@ -80,6 +81,7 @@ export function ChannelList(props: ChannelPageProps) {
   const [creatingTargetNodeId, setCreatingTargetNodeId] = useState<string | undefined>(undefined);
   const [query, setQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<ChannelStateFilter>("all");
+  const [deviceFilter, setDeviceFilter] = useState<ChannelDeviceFilter>("all");
   const [searchOpen, setSearchOpen] = useState(false);
   const [narrow, setNarrow] = useState<boolean>(initialNarrowViewport);
   const [showingDetail, setShowingDetail] = useState(false);
@@ -131,13 +133,18 @@ export function ChannelList(props: ChannelPageProps) {
     if (element) element.inert = desktopListCollapsed;
   }, [desktopListCollapsed]);
 
+  const effectiveDeviceFilter: ChannelDeviceFilter =
+    groupedByDevice && deviceFilter !== "all" && devices.some(device => device.nodeId === deviceFilter)
+      ? deviceFilter
+      : "all";
+
   const filteredLocalAccounts = useMemo(
     () => filterChannelAccounts(localAccounts, locale, query, stateFilter),
     [localAccounts, locale, query, stateFilter],
   );
   const filteredDeviceGroups = useMemo(
-    () => filterDeviceNodes(devices, locale, query, stateFilter),
-    [devices, locale, query, stateFilter],
+    () => filterDeviceNodes(devices, locale, query, stateFilter, effectiveDeviceFilter),
+    [devices, locale, query, stateFilter, effectiveDeviceFilter],
   );
   const totalConnectionCount = useMemo(
     () => devices.reduce((sum, device) => sum + device.accounts.length, 0),
@@ -229,6 +236,7 @@ export function ChannelList(props: ChannelPageProps) {
       totalCount={totalConnectionCount}
       selectedToken={creatingTargetNodeId === undefined ? effectiveSelection?.connectionToken : undefined}
       selectedNodeId={creatingTargetNodeId === undefined ? effectiveSelection?.nodeId : undefined}
+      devices={devices}
       deviceGroups={filteredDeviceGroups}
       groupedByDevice={groupedByDevice}
       locale={locale}
@@ -236,6 +244,8 @@ export function ChannelList(props: ChannelPageProps) {
       onQueryChange={setQuery}
       stateFilter={stateFilter}
       onStateFilterChange={setStateFilter}
+      deviceFilter={effectiveDeviceFilter}
+      onDeviceFilterChange={setDeviceFilter}
       searchOpen={searchOpen}
       onSearchOpenChange={setSearchOpen}
       headerHosted={useHostColumns}

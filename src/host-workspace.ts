@@ -1,6 +1,14 @@
 import type { BrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
 import type { CordisXCommands, CordisXLocalizedText } from "cordisx/contracts";
-import type { ButtonHTMLAttributes, createElement, HTMLAttributes, ReactNode, Ref } from "cordisx/react";
+import type {
+  ButtonHTMLAttributes,
+  createElement,
+  CSSProperties,
+  HTMLAttributes,
+  ReactElement,
+  ReactNode,
+  Ref,
+} from "cordisx/react";
 import * as cordisxUi from "cordisx/ui";
 
 type HostElement = ReturnType<typeof createElement>;
@@ -85,6 +93,21 @@ export interface HostNavTreePrimitives {
   readonly NavTreeItem: (props: HostNavTreeItemProps) => HostElement;
 }
 
+export interface HostPopoverProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly trigger: ReactElement;
+  readonly content: ReactNode;
+  readonly placement?: "top" | "bottom";
+  readonly align?: "start" | "end";
+  readonly role?: "menu" | "listbox" | "dialog";
+  readonly "aria-label"?: string;
+  readonly className?: string;
+  readonly style?: CSSProperties;
+}
+
+export type HostPopoverComponent = (props: HostPopoverProps) => ReactElement;
+
 function resolveUiExport<T>(name: string): T | undefined {
   const candidate = Reflect.get(cordisxUi, name);
   return typeof candidate === "function" ? (candidate as T) : undefined;
@@ -103,6 +126,11 @@ export function resolveIconButton(): HostIconButtonComponent | undefined {
 /** Feature-detect Host BrandIcon while preserving fallback on older Hosts. */
 export function resolveBrandIcon(): HostBrandIconComponent | undefined {
   return resolveUiExport<HostBrandIconComponent>(["Brand", "Icon"].join(""));
+}
+
+/** Feature-detect Host Popover while preserving anchored fallback on older Hosts. */
+export function resolvePopover(): HostPopoverComponent | undefined {
+  return resolveUiExport<HostPopoverComponent>(["Pop", "over"].join(""));
 }
 
 /** Feature-detect Host NavTree directory-tree primitives while preserving fallback on older Hosts. */
