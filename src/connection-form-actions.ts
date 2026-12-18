@@ -15,6 +15,7 @@ interface ButtonLike {
   readonly disabled?: boolean;
   readonly form?: { readonly requestSubmit?: () => void } | null;
   readonly classList?: { readonly contains: (token: string) => boolean };
+  hasAttribute?(name: string): boolean;
   getAttribute(name: string): string | null;
   click(): void;
 }
@@ -26,13 +27,24 @@ interface ElementLike {
 
 function isButtonDisabled(button: ButtonLike): boolean {
   return button.disabled === true
+    || button.hasAttribute?.("disabled") === true
     || button.getAttribute("disabled") !== null
-    || button.getAttribute("aria-disabled") === "true";
+    || button.getAttribute("aria-disabled") === "true"
+    || button.classList?.contains("t-is-disabled") === true;
 }
 
 function isButtonBusy(button: ButtonLike): boolean {
   return button.classList?.contains("t-is-loading") === true
     || button.getAttribute("aria-busy") === "true";
+}
+
+function queryFooterActionControl(footer: ElementLike, type: "button" | "submit"): ButtonLike | null {
+  // TDesign renders disabled <Button> controls as <div type="..." class="t-button t-is-disabled">
+  // when no explicit tag is set, so match by [type="..."] instead of requiring a <button> tag.
+  return (
+    footer.querySelector(`.cxf-form-action-buttons [type="${type}"]`)
+      ?? footer.querySelector(`[type="${type}"]`)
+  ) as ButtonLike | null;
 }
 
 /**
@@ -50,8 +62,8 @@ export function inspectHostedConnectionFormFooter(seat: ElementLike | null): Hos
     ?? rootPage.querySelector(".cxf-form-page-footer")) as ElementLike | null;
   if (!footer) return { bound: false, actions: undefined };
 
-  const resetButton = footer.querySelector(".cxf-form-action-buttons button[type=\"button\"]") as ButtonLike | null;
-  const submitButton = footer.querySelector(".cxf-form-action-buttons button[type=\"submit\"]") as ButtonLike | null;
+  const resetButton = queryFooterActionControl(footer, "button");
+  const submitButton = queryFooterActionControl(footer, "submit");
   if (!submitButton) return { bound: false, actions: undefined };
 
   const busy = isButtonBusy(submitButton);
