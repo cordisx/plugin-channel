@@ -169,6 +169,8 @@ test("the indexed browser graph keeps Channel styles in verified initial resourc
   assert.match(css.toString("utf8"), /\.cxc-channel-react\s*\{/);
   assert.match(css.toString("utf8"), /\.cxc-workspace-root\s*\{/);
   assert.match(css.toString("utf8"), /\.cxc-tree-fallback\s*\{/);
+  assert.match(css.toString("utf8"), /\.cxc-chat-workspace\s*\{/);
+  assert.match(css.toString("utf8"), /\.cxc-chat-context-menu\s*\{/);
   assert.match(css.toString("utf8"), /\.cxc-list-search-panel\s*\{/);
   assert.match(css.toString("utf8"), /\.cxc-sft-select-trigger\s*\{/);
   assert.match(css.toString("utf8"), /--cx-surface-raised/);

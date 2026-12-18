@@ -1,3 +1,4 @@
+import { cloneBrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
 import type {
   ChannelManagerAccountV3,
   ChannelManagerLogEntryV2,
@@ -5,6 +6,7 @@ import type {
   ChannelManagerSnapshotV3,
 } from "@cordisx/protocol/channel-manager/v2";
 import type { ChannelManagerAccountV4, ChannelManagerSnapshotV4 } from "@cordisx/protocol/channel-manager/v3";
+import type { RasterImageSnapshotV1 } from "@cordisx/protocol/raster-image/v1";
 import { useCallback, useEffect, useRef, useState } from "cordisx/react";
 import { DEFAULT_AUTO_REVALIDATE_INTERVAL_MS, useAutoRevalidate } from "./auto-revalidate.js";
 import { copy } from "./locales.js";
@@ -75,6 +77,18 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
+/** Validate and detach a bounded RasterImageSnapshotV1 payload; returns undefined on invalid input. */
+export function normalizeRasterImageSnapshot(raw: unknown): RasterImageSnapshotV1 | undefined {
+  if (raw === undefined || raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  try {
+    const validated = cloneBrandIconV1({ kind: "raster-image", image: raw });
+    if (typeof validated === "string") return undefined;
+    return validated.image;
+  } catch {
+    return undefined;
+  }
+}
+
 function normalizeQueue(
   raw: unknown,
 ): { readonly pending: number; readonly retrying: number; readonly deadLetter: number } {
@@ -107,6 +121,7 @@ function normalizeAccount(raw: unknown): MeshChannelAccount | undefined {
     : undefined;
   const displayName = asString(record?.displayName);
   const accountName = asString(record?.accountName);
+  const accountAvatar = normalizeRasterImageSnapshot(record?.accountAvatar);
   const cursorUpdatedAt = asString(record?.cursorUpdatedAt);
   const lastErrorCode = asString(record?.lastErrorCode);
   const appId = asString(record?.appId);
@@ -124,6 +139,7 @@ function normalizeAccount(raw: unknown): MeshChannelAccount | undefined {
     availableOperations: availableOperations as ChannelManagerAccountV3["availableOperations"],
     ...(displayName === undefined ? {} : { displayName }),
     ...(accountName === undefined ? {} : { accountName }),
+    ...(accountAvatar === undefined ? {} : { accountAvatar }),
     ...(cursorUpdatedAt === undefined ? {} : { cursorUpdatedAt }),
     ...(lastErrorCode === undefined ? {} : { lastErrorCode }),
     ...(selectors === undefined ? {} : { selectors }),

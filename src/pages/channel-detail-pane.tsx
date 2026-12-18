@@ -13,6 +13,7 @@ import { type ChannelDetailTab, connectionDisplayName, connectionToggleOperation
 import { ChannelConfiguration } from "./configuration.js";
 import {
   DetailAccountAvatar,
+  DetailBackToChatButton,
   DetailDeviceIndicator,
   DetailHeaderActions,
   DetailLeadingNavButton,
@@ -54,6 +55,7 @@ export interface ChannelDetailPaneProps {
   readonly allowConnectionControl: boolean;
   readonly allowConnectionReconnect?: boolean;
   readonly deviceNode?: Pick<MeshChannelNode, "isSelf" | "displayName" | "online"> | undefined;
+  readonly onBackToChat?: (() => void) | undefined;
 }
 
 export function ChannelDetailPane({
@@ -71,6 +73,7 @@ export function ChannelDetailPane({
   onCreate,
   allowConnectionControl,
   deviceNode,
+  onBackToChat,
 }: ChannelDetailPaneProps) {
   const { locale, manager } = pageProps;
   const panelId = useId();
@@ -210,11 +213,20 @@ export function ChannelDetailPane({
       className="cxc-detail-main"
       aria-label={title}
       data-channel-detail-pane={account.connectionToken}
+      data-channel-pane-mode="settings"
       data-channel-detail-tab={activeTab}
     >
       <header className="cxc-detail-header">
         <div className="cxc-detail-header-leading">
           {leadingNav}
+          {onBackToChat
+            ? (
+              <>
+                <DetailBackToChatButton locale={locale} onBackToChat={onBackToChat} />
+                <span className="cxc-detail-header-divider" aria-hidden="true" />
+              </>
+            )
+            : null}
           <DetailAccountAvatar account={account} locale={locale} />
           <div className="cxc-detail-header-identity">
             <h2 className="cxc-detail-title">{title}</h2>
