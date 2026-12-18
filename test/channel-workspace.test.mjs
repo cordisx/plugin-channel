@@ -373,7 +373,7 @@ test("createChannelHeaderBridge binds toggle-search and openCreate dynamically a
   bridge.dispose();
 });
 
-test("ChannelList renders master-detail split layout with Host WorkspaceColumns, collapsed search by default, and single-line tree leaves", () => {
+test("ChannelList renders IM-first chat workspace by default for configured bots, with Host WorkspaceColumns, collapsed search, and single-line tree leaves", () => {
   globalThis.__channelEnableWorkspaceColumns = true;
   try {
     const manager = createManager();
@@ -382,6 +382,10 @@ test("ChannelList renders master-detail split layout with Host WorkspaceColumns,
     assert.match(html, /data-host-workspace-columns="true"/);
     assert.match(html, /data-channel-sidebar="true"/);
     assert.match(html, /data-channel-detail-pane="conn-feishu-1"/);
+    assert.match(html, /data-channel-pane-mode="chat"/);
+    assert.match(html, /data-channel-chat-conversations="true"/);
+    assert.match(html, /data-channel-chat-stage="true"/);
+    assert.match(html, /data-channel-open-settings="true"/);
     assert.match(html, /data-selected="true" data-connection-token="conn-feishu-1"/);
     assert.match(html, /CordisX Channel 联调/);
     // Full platform + state is provided in the compact leaf tooltip (no bloated 2-line card subtitle).
@@ -389,23 +393,43 @@ test("ChannelList renders master-detail split layout with Host WorkspaceColumns,
     assert.doesNotMatch(html, /cxc-connection-summary/);
     // Search/filter drawer is collapsed by default (opened via header search icon).
     assert.doesNotMatch(html, /data-channel-sidebar-search="true"/);
-    assert.match(html, /data-channel-tab="configuration"/);
-    assert.match(html, /data-channel-tab="runtime"/);
-    assert.match(html, /data-channel-tab="logs"/);
-    assert.match(html, /data-channel-tab="sessions"/);
-    assert.match(html, /data-channel-action="connection\.disable"/);
-    // Manual refresh/reconnect icon button is removed from the detail header.
-    assert.doesNotMatch(html, /data-channel-action="connection\.reconnect"/);
+    // Zero manual refresh buttons anywhere in the IM-first workspace.
     assert.doesNotMatch(html, /data-icon="host:refresh"/);
     assert.doesNotMatch(html, /data-icon="refresh"/);
-    // Form Undo/Save actions live in the top-right detail header (no bottom footer bar).
-    const header = extractDetailHeader(html);
-    const body = extractDetailBody(html);
+    // When WorkspaceColumns hosts the header, no duplicate inline sidebar header is rendered.
+    assert.doesNotMatch(html, /cxc-sidebar-header"/);
+  } finally {
+    delete globalThis.__channelEnableWorkspaceColumns;
+  }
+});
+
+test("ChannelList auto-falls back to Settings mode for incomplete and tenant-pending bots (without back-to-chat button)", () => {
+  globalThis.__channelEnableWorkspaceColumns = true;
+  try {
+    const manager = createManager();
+    const incompleteHtml = renderToStaticMarkup(
+      createElement(ChannelList, basePageProps(manager, { params: { connectionToken: "conn-lark-2" } })),
+    );
+    assert.match(incompleteHtml, /data-channel-detail-pane="conn-lark-2"/);
+    assert.match(incompleteHtml, /data-channel-pane-mode="settings"/);
+    assert.match(incompleteHtml, /data-channel-tab="configuration"/);
+    assert.match(incompleteHtml, /data-channel-tab="runtime"/);
+    assert.match(incompleteHtml, /data-channel-tab="logs"/);
+    assert.doesNotMatch(incompleteHtml, /data-channel-tab="sessions"/);
+    assert.doesNotMatch(incompleteHtml, /data-channel-back-to-chat="true"/);
+    assert.match(incompleteHtml, /data-channel-action="connection\.enable"/);
+    const header = extractDetailHeader(incompleteHtml);
+    const body = extractDetailBody(incompleteHtml);
     assert.match(header, /data-channel-form-action="reset"[^>]*>.*撤销修改/);
     assert.match(header, /data-channel-form-action="save"[^>]*>.*保存/);
     assert.doesNotMatch(body, /cxc-channel-actions/);
-    // When WorkspaceColumns hosts the header, no duplicate inline sidebar header is rendered.
-    assert.doesNotMatch(html, /cxc-sidebar-header"/);
+
+    const pendingHtml = renderToStaticMarkup(
+      createElement(ChannelList, basePageProps(manager, { params: { connectionToken: "conn-pending-3" } })),
+    );
+    assert.match(pendingHtml, /data-channel-detail-pane="conn-pending-3"/);
+    assert.match(pendingHtml, /data-channel-pane-mode="settings"/);
+    assert.doesNotMatch(pendingHtml, /data-channel-back-to-chat="true"/);
   } finally {
     delete globalThis.__channelEnableWorkspaceColumns;
   }
@@ -606,7 +630,7 @@ test("ChannelDetailPane uses icon-only status/device indicators with tooltips, p
       snapshot: manager.snapshot(),
       account: accountWithAvatar,
       activeTab: "configuration",
-      availableTabs: ["configuration", "runtime", "logs", "sessions"],
+      availableTabs: ["configuration", "runtime", "logs"],
       onSelectTab() {},
       narrow: false,
       listCollapsed: false,
@@ -615,10 +639,15 @@ test("ChannelDetailPane uses icon-only status/device indicators with tooltips, p
       canCreate: true,
       allowConnectionControl: true,
       deviceNode: { isSelf: true, displayName: "C0M3WPP2CG", online: true },
+      onBackToChat() {},
     }),
   );
   const header = extractDetailHeader(configHtml);
   const body = extractDetailBody(configHtml);
+
+  // Back-to-chat button appears when entering Settings from Chat mode.
+  assert.match(header, /data-channel-back-to-chat="true"/);
+  assert.match(header, /返回聊天/);
 
   // Icon-only status + platform + local device indicators with accessible tooltips.
   assert.match(header, /data-channel-status-indicator="true"/);

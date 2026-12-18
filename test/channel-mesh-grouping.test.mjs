@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
@@ -229,6 +230,103 @@ test("buildDeviceNodes merges authoritative local snapshot and orders local firs
   assert.equal(nodes[0].accounts[0].displayName, "CordisX Channel 联调");
   assert.equal(mesh.formatDeviceGroupLabel(nodes[0], "zh-CN"), "本机 · MacBook");
   assert.equal(mesh.formatDeviceGroupLabel(nodes[1], "zh-CN"), "gear-dev");
+});
+
+test("parseMeshChannelsOverview preserves valid remote accountAvatar and strips invalid payloads", () => {
+  const pngBuffer = readFileSync(new URL("../assets/platforms/feishu.png", import.meta.url));
+  const validAvatar = {
+    $schema:
+      "https://raw.githubusercontent.com/cordisx/cordisx-protocol/main/schemas/raster-image-snapshot.v1.schema.json",
+    contract: "cordisx.raster-image-snapshot/v1",
+    schemaVersion: 1,
+    mediaType: "image/png",
+    encoding: "base64",
+    data: pngBuffer.toString("base64"),
+    width: pngBuffer.readUInt32BE(16),
+    height: pngBuffer.readUInt32BE(20),
+  };
+
+  const overview = mesh.parseMeshChannelsOverview({
+    ok: true,
+    selfNodeId: "node-local",
+    nodes: [
+      {
+        nodeId: "node-gear",
+        displayName: "gear-dev",
+        isSelf: false,
+        online: true,
+        accounts: [
+          { ...remoteAccount, connectionToken: "conn-valid-avatar", accountAvatar: validAvatar },
+          {
+            ...remoteAccount,
+            connectionToken: "conn-bad-png",
+            accountAvatar: { ...validAvatar, data: "not-valid-png!!" },
+          },
+          {
+            ...remoteAccount,
+            connectionToken: "conn-bad-fields",
+            accountAvatar: { ...validAvatar, extra: "forged" },
+          },
+          {
+            ...remoteAccount,
+            connectionToken: "conn-bad-type",
+            accountAvatar: "https://evil.example/avatar.png",
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.ok(overview);
+  const accounts = overview.nodes[0].accounts;
+  assert.equal(accounts.length, 4);
+  assert.deepEqual(accounts[0].accountAvatar, validAvatar);
+  assert.equal(accounts[1].accountAvatar, undefined);
+  assert.equal(accounts[2].accountAvatar, undefined);
+  assert.equal(accounts[3].accountAvatar, undefined);
+
+  // Sidebar leaf & remote detail header both render the preserved remote bot avatar.
+  const sidebarHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [localAccount],
+      totalCount: 2,
+      selectedToken: "conn-valid-avatar",
+      selectedNodeId: "node-gear",
+      deviceGroups: [{ node: { ...multiNodes[1], accounts: [accounts[0]] }, accounts: [accounts[0]] }],
+      groupedByDevice: true,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canOpenSettings: true,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+    }),
+  );
+  assert.match(sidebarHtml, /class="cxc-tree-avatar" src="data:image\/png;base64,/);
+
+  const detailHtml = renderToStaticMarkup(
+    createElement(RemoteChannelDetailPane, {
+      pageProps: baseProps(),
+      node: multiNodes[1],
+      account: accounts[0],
+      activeTab: "configuration",
+      onSelectTab() {},
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onMutated() {},
+      onBackToChat() {},
+    }),
+  );
+  assert.match(detailHtml, /data-has-avatar="true"/);
+  assert.match(detailHtml, /data-channel-back-to-chat="true"/);
+  assert.match(detailHtml, /返回聊天/);
 });
 
 test("device grouping activates only when >= 2 devices exist and disambiguates identical tokens across nodes", () => {

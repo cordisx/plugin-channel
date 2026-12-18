@@ -4,4 +4,5 @@ import "./channel.css";
 import "./channel-workspace.css";
 import "./channel-sidebar-filter.css";
 import "./channel-mesh.css";
+import "./channel-chat.css";
 export * from "./channel.js";

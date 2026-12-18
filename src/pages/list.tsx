@@ -4,6 +4,7 @@ import type { ChannelManagerV7 } from "@cordisx/protocol/channel-manager/v7";
 import type { ChannelManagerV11 } from "@cordisx/protocol/channel-manager/v11";
 import { useEffect, useMemo, useRef, useState } from "cordisx/react";
 import { Button, Icon } from "cordisx/ui";
+import { shouldDefaultToSettingsMode } from "../channel-chat-api.js";
 import { resolveWorkspaceColumns } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import { buildDeviceNodes, type MeshChannelNode, useMeshChannelOverview } from "../mesh-channels.js";
@@ -31,6 +32,7 @@ import {
   visibleDetailTabs,
   writeStoredSelection,
 } from "../workspace-model.js";
+import { ChannelChatPane } from "./channel-chat-pane.js";
 import { ChannelDetailPane } from "./channel-detail-pane.js";
 import { ChannelSidebar } from "./channel-sidebar.js";
 import { ChannelCreate, type ChannelCreateActions } from "./create.js";
@@ -73,6 +75,7 @@ export function ChannelList(props: ChannelPageProps) {
       : undefined
   );
   const [requestedTab, setRequestedTab] = useState<ChannelDetailTab | undefined>(() => initialSelection.tab);
+  const [paneMode, setPaneMode] = useState<"chat" | "settings">("chat");
   const [creatingTargetNodeId, setCreatingTargetNodeId] = useState<string | undefined>(undefined);
   const [createActions, setCreateActions] = useState<ChannelCreateActions | undefined>(undefined);
   const [query, setQuery] = useState("");
@@ -111,7 +114,14 @@ export function ChannelList(props: ChannelPageProps) {
   const availableTabs = selectedAccount
     ? visibleDetailTabs(selectedAccount, { snapshotOnly, configurationOnly, pendingResolution })
     : [];
-  const activeTab = resolveDetailTab(availableTabs, requestedTab);
+  const settingsTabs = useMemo(
+    () => availableTabs.filter(tab => tab !== "sessions"),
+    [availableTabs],
+  );
+  const activeTab = resolveDetailTab(settingsTabs, requestedTab);
+  const forceSettings = shouldDefaultToSettingsMode(selectedAccount, { snapshotOnly, configurationOnly });
+  const effectivePaneMode: "chat" | "settings" = forceSettings ? "settings" : paneMode;
+  const selfNodeId = meshOverview?.selfNodeId ?? devices.find(device => device.isSelf)?.nodeId;
 
   useEffect(() => {
     if (effectiveSelection !== undefined) {
@@ -173,6 +183,7 @@ export function ChannelList(props: ChannelPageProps) {
 
   const handleSelectConnection = (connectionToken: string, nodeId?: string) => {
     setCreatingTargetNodeId(undefined);
+    setPaneMode("chat");
     setSelection(nodeId === undefined ? { connectionToken } : { nodeId, connectionToken });
     if (narrow) setShowingDetail(true);
   };
@@ -343,6 +354,22 @@ export function ChannelList(props: ChannelPageProps) {
         </div>
       </main>
     )
+    : selectedNode && selectedAccount && effectivePaneMode === "chat"
+    ? (
+      <ChannelChatPane
+        key={`${selectedNode.nodeId}::${selectedAccount.connectionToken}`}
+        pageProps={props}
+        node={selectedNode}
+        selfNodeId={selfNodeId}
+        account={selectedAccount}
+        groupedByDevice={groupedByDevice}
+        narrow={narrow}
+        listCollapsed={desktopListCollapsed}
+        onReturnToList={() => setShowingDetail(false)}
+        onExpandList={() => setListCollapsed(false)}
+        onOpenSettings={() => setPaneMode("settings")}
+      />
+    )
     : selectedNode && !selectedNode.isSelf && selectedAccount
     ? (
       <RemoteChannelDetailPane
@@ -356,6 +383,7 @@ export function ChannelList(props: ChannelPageProps) {
         onReturnToList={() => setShowingDetail(false)}
         onExpandList={() => setListCollapsed(false)}
         onMutated={refreshMesh}
+        onBackToChat={forceSettings ? undefined : () => setPaneMode("chat")}
       />
     )
     : (
@@ -364,7 +392,7 @@ export function ChannelList(props: ChannelPageProps) {
         snapshot={snapshot}
         account={selectedAccount}
         activeTab={activeTab}
-        availableTabs={availableTabs}
+        availableTabs={settingsTabs}
         onSelectTab={setRequestedTab}
         narrow={narrow}
         listCollapsed={desktopListCollapsed}
@@ -375,6 +403,7 @@ export function ChannelList(props: ChannelPageProps) {
         allowConnectionControl={allowConnectionControl}
         allowConnectionReconnect={allowConnectionReconnect}
         deviceNode={groupedByDevice ? selectedNode : undefined}
+        onBackToChat={!selectedAccount || forceSettings ? undefined : () => setPaneMode("chat")}
       />
     );
 

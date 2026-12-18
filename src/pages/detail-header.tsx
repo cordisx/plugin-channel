@@ -98,6 +98,28 @@ export function DetailLeadingNavButton({
   return null;
 }
 
+export function DetailBackToChatButton({
+  locale,
+  onBackToChat,
+}: {
+  readonly locale: string;
+  readonly onBackToChat: () => void;
+}) {
+  const label = copy(locale, "chat.back-to-chat");
+  return (
+    <Button
+      variant="ghost"
+      className="cxc-detail-back-to-chat-btn"
+      data-channel-back-to-chat="true"
+      aria-label={label}
+      onClick={onBackToChat}
+    >
+      <Icon name="host:back" className="cxc-detail-header-btn-icon" />
+      <span>{label}</span>
+    </Button>
+  );
+}
+
 export function DetailAccountAvatar({
   account,
   locale,
