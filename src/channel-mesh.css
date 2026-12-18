@@ -470,6 +470,41 @@
   outline-offset: -1px;
 }
 
+/* Drag-and-drop group reordering visual feedback */
+.cxc-channel-device-group,
+.cxc-channel-bot-group {
+  position: relative;
+}
+
+.cxc-channel-device-group[data-dragging="true"],
+.cxc-channel-bot-group[data-dragging="true"] {
+  opacity: 0.55;
+}
+
+.cxc-channel-device-group[data-drop-position="before"]::before,
+.cxc-channel-bot-group[data-drop-position="before"]::before,
+.cxc-channel-device-group[data-drop-position="after"]::after,
+.cxc-channel-bot-group[data-drop-position="after"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 6px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--cx-primary, currentcolor);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.cxc-channel-device-group[data-drop-position="before"]::before,
+.cxc-channel-bot-group[data-drop-position="before"]::before {
+  inset-block-start: -1px;
+}
+
+.cxc-channel-device-group[data-drop-position="after"]::after,
+.cxc-channel-bot-group[data-drop-position="after"]::after {
+  inset-block-end: -1px;
+}
+
 /* Remote configuration helpers */
 .cxc-remote-offline-note {
   margin: 0 0 14px;

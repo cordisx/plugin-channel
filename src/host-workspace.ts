@@ -5,11 +5,19 @@ import type {
   createElement,
   CSSProperties,
   HTMLAttributes,
+  KeyboardEventHandler,
   ReactElement,
   ReactNode,
   Ref,
 } from "cordisx/react";
 import * as cordisxUi from "cordisx/ui";
+import type {
+  MarkdownEditorHandle,
+  MarkdownEditorProps,
+  MarkdownEditorSelection,
+  MarkdownViewerProps,
+  SelectProps,
+} from "cordisx/ui";
 
 type HostElement = ReturnType<typeof createElement>;
 
@@ -108,6 +116,50 @@ export interface HostPopoverProps {
 
 export type HostPopoverComponent = (props: HostPopoverProps) => ReactElement;
 
+export type HostMessageComposerSubmitShortcut = "enter" | "mod-enter";
+
+export interface HostMessageComposerProps {
+  readonly value: string;
+  readonly onValueChange: (value: string) => void;
+  readonly onSubmit: () => void | Promise<void>;
+  readonly placeholder?: string;
+  readonly "aria-label"?: string;
+  readonly "aria-describedby"?: string;
+  readonly "aria-controls"?: string;
+  readonly "aria-activedescendant"?: string;
+  readonly disabled?: boolean;
+  readonly submitting?: boolean;
+  readonly submitDisabled?: boolean;
+  readonly submitShortcut?: HostMessageComposerSubmitShortcut;
+  readonly submitLabel?: string;
+  readonly submitTitle?: string;
+  readonly submitAction?: ReactNode;
+  readonly minRows?: number;
+  readonly maxHeight?: number | string;
+  readonly maxLength?: number;
+  readonly topSlot?: ReactNode;
+  readonly leadingActions?: ReactNode;
+  readonly trailingActions?: ReactNode;
+  readonly footerSlot?: ReactNode;
+  readonly dragActive?: boolean;
+  readonly editorRef?: Ref<MarkdownEditorHandle>;
+  readonly onKeyDown?: KeyboardEventHandler<HTMLTextAreaElement>;
+  readonly onCompositionStart?: MarkdownEditorProps["onCompositionStart"];
+  readonly onCompositionEnd?: MarkdownEditorProps["onCompositionEnd"];
+  readonly onSelectionChange?: (selection: MarkdownEditorSelection) => void;
+  readonly onPaste?: HTMLAttributes<HTMLDivElement>["onPaste"];
+  readonly onDragEnter?: HTMLAttributes<HTMLDivElement>["onDragEnter"];
+  readonly onDragOver?: HTMLAttributes<HTMLDivElement>["onDragOver"];
+  readonly onDragLeave?: HTMLAttributes<HTMLDivElement>["onDragLeave"];
+  readonly onDrop?: HTMLAttributes<HTMLDivElement>["onDrop"];
+  readonly className?: string;
+  readonly style?: CSSProperties;
+}
+
+export type HostMessageComposerComponent = (props: HostMessageComposerProps) => HostElement;
+export type HostMarkdownViewerComponent = (props: MarkdownViewerProps) => HostElement;
+export type HostSelectComponent = (props: SelectProps) => HostElement;
+
 function resolveUiExport<T>(name: string): T | undefined {
   const candidate = Reflect.get(cordisxUi, name);
   return typeof candidate === "function" ? (candidate as T) : undefined;
@@ -131,6 +183,21 @@ export function resolveBrandIcon(): HostBrandIconComponent | undefined {
 /** Feature-detect Host Popover while preserving anchored fallback on older Hosts. */
 export function resolvePopover(): HostPopoverComponent | undefined {
   return resolveUiExport<HostPopoverComponent>(["Pop", "over"].join(""));
+}
+
+/** Feature-detect Host Shikitor-backed MessageComposer while preserving fallback on older Hosts. */
+export function resolveMessageComposer(): HostMessageComposerComponent | undefined {
+  return resolveUiExport<HostMessageComposerComponent>(["Message", "Composer"].join(""));
+}
+
+/** Feature-detect Host MarkdownViewer while preserving plain-text fallback on minimal stubs. */
+export function resolveMarkdownViewer(): HostMarkdownViewerComponent | undefined {
+  return resolveUiExport<HostMarkdownViewerComponent>(["Markdown", "Viewer"].join(""));
+}
+
+/** Feature-detect Host Select while preserving native fallback on minimal stubs. */
+export function resolveSelect(): HostSelectComponent | undefined {
+  return resolveUiExport<HostSelectComponent>("Select");
 }
 
 /** Feature-detect Host NavTree directory-tree primitives while preserving fallback on older Hosts. */

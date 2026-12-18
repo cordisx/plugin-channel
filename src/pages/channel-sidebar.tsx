@@ -9,6 +9,7 @@ import {
   type FilteredBotTreeNode,
   type FilteredDeviceTreeGroup,
 } from "../channel-tree-conversations.js";
+import { canonicalBotOrderId, type ChannelTreeOrder, sortWithPinAndTreeOrder } from "../channel-tree-order.js";
 import { resolveBrandIcon, resolveIconButton, resolveNavTree } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import { formatDeviceGroupLabel, type MeshChannelNode } from "../mesh-channels.js";
@@ -29,11 +30,12 @@ import {
 import { ChannelSidebarActiveFilters, ChannelSidebarSearchPanel } from "./channel-sidebar-filter.js";
 import {
   ChannelConversationTreeLeaf,
+  ChannelSidebarHeader,
   ChannelTreeGroupRow,
   ConnectionBotVisual,
   DeviceFolderVisual,
-  ToolbarIconAction,
   TreeRowActionButton,
+  useChannelTreeDrag,
 } from "./channel-sidebar-tree.js";
 import {
   ChannelTreeContextMenu,
@@ -53,6 +55,8 @@ export interface ChannelSidebarProps {
   readonly allDevices?: readonly MeshChannelNode[] | undefined;
   readonly hiddenNodeIds?: readonly string[] | undefined;
   readonly pinnedItems?: ChannelPinnedItems | undefined;
+  readonly treeOrder?: ChannelTreeOrder | undefined;
+  readonly onTreeOrderChange?: ((next: ChannelTreeOrder) => void) | undefined;
   readonly onTogglePinDevice?: ((nodeId: string) => void) | undefined;
   readonly onTogglePinBot?: ((connectionToken: string, nodeId?: string) => void) | undefined;
   readonly onTogglePinConversation?:
@@ -118,6 +122,8 @@ export function ChannelSidebar({
   allDevices,
   hiddenNodeIds = [],
   pinnedItems = EMPTY_PINNED_ITEMS,
+  treeOrder: controlledTreeOrder,
+  onTreeOrderChange,
   onTogglePinDevice,
   onTogglePinBot,
   onTogglePinConversation,
@@ -159,6 +165,10 @@ export function ChannelSidebar({
   const HostNavTree = useMemo(() => resolveNavTree(), []);
   const HostIconButton = useMemo(() => resolveIconButton(), []);
   const HostBrandIcon = useMemo(() => resolveBrandIcon(), []);
+  const { treeOrder, bindGroupDrag } = useChannelTreeDrag({
+    controlledOrder: controlledTreeOrder,
+    onOrderChange: onTreeOrderChange,
+  });
 
   const [uncontrolledSearchOpen, setUncontrolledSearchOpen] = useState(false);
   const searchOpen = controlledSearchOpen ?? uncontrolledSearchOpen;
@@ -240,12 +250,21 @@ export function ChannelSidebar({
         })),
       }));
     if (!rawGroups) return undefined;
-    const sortedDevices = sortByPinOrder(rawGroups, group => pinnedItems.devices.indexOf(group.node.nodeId));
+    const sortedDevices = sortWithPinAndTreeOrder(rawGroups, {
+      getId: group => group.node.nodeId,
+      getPinIndex: group => pinnedItems.devices.indexOf(group.node.nodeId),
+      savedOrder: treeOrder.devices,
+    });
     return sortedDevices.map(group => ({
       ...group,
-      bots: sortByPinOrder(group.bots, bot => findBotPinIndex(pinnedItems, group.node.nodeId, bot.account)),
+      bots: sortWithPinAndTreeOrder(group.bots, {
+        getId: bot => canonicalBotOrderId(bot.account),
+        getFallbackId: bot => bot.account.connectionToken,
+        getPinIndex: bot => findBotPinIndex(pinnedItems, group.node.nodeId, bot.account),
+        savedOrder: treeOrder.botsByDevice[group.node.nodeId] ?? [],
+      }),
     }));
-  }, [treeGroups, deviceGroups, pinnedItems]);
+  }, [treeGroups, deviceGroups, pinnedItems, treeOrder]);
 
   const effectiveFlatBots: readonly FilteredBotTreeNode[] = useMemo(() => {
     const rawBots: readonly FilteredBotTreeNode[] = flatBotNodes
@@ -255,8 +274,13 @@ export function ChannelSidebar({
         visibleConversations: undefined,
       }));
     const effectiveNodeId = localDeviceNode?.nodeId ?? selectedNodeId ?? "local";
-    return sortByPinOrder(rawBots, bot => findBotPinIndex(pinnedItems, effectiveNodeId, bot.account));
-  }, [flatBotNodes, accounts, pinnedItems, localDeviceNode?.nodeId, selectedNodeId]);
+    return sortWithPinAndTreeOrder(rawBots, {
+      getId: bot => canonicalBotOrderId(bot.account),
+      getFallbackId: bot => bot.account.connectionToken,
+      getPinIndex: bot => findBotPinIndex(pinnedItems, effectiveNodeId, bot.account),
+      savedOrder: treeOrder.botsByDevice[effectiveNodeId] ?? [],
+    });
+  }, [flatBotNodes, accounts, pinnedItems, treeOrder, localDeviceNode?.nodeId, selectedNodeId]);
 
   const isDeviceExpanded = (nodeId: string): boolean => hasFilter || !collapsedDevices[nodeId];
 
@@ -550,6 +574,7 @@ export function ChannelSidebar({
     botNode: FilteredBotTreeNode,
     nodeId: string | undefined,
     deviceNode: MeshChannelNode | undefined,
+    siblingBots: readonly FilteredBotTreeNode[],
   ) => {
     const { account } = botNode;
     const bKey = botTreeKey(nodeId, account.connectionToken);
@@ -631,6 +656,19 @@ export function ChannelSidebar({
       }
       : undefined;
 
+    const botOrderId = canonicalBotOrderId(account);
+    const botDragBindings = siblingBots.length > 1
+      ? bindGroupDrag(
+        { kind: "bot", id: botOrderId, scopeNodeId: effectiveNodeId, pinned: isBotPinned },
+        siblingBots.map(item => canonicalBotOrderId(item.account)),
+        candidateId =>
+          siblingBots.some(item =>
+            canonicalBotOrderId(item.account) === candidateId
+            && findBotPinIndex(pinnedItems, effectiveNodeId, item.account) >= 0
+          ),
+      )
+      : undefined;
+
     return (
       <ChannelTreeGroupRow
         key={bKey}
@@ -646,6 +684,7 @@ export function ChannelSidebar({
         actions={botActions}
         actionCount={botActionCount}
         menuOpen={isBotMenuOpen}
+        dragBindings={botDragBindings}
         className="cxc-channel-bot-group"
         headerClassName="cxc-tree-bot-header"
         toggleClassName="cxc-tree-bot-toggle"
@@ -756,7 +795,16 @@ export function ChannelSidebar({
             : copy(locale, "device.empty")}
         </p>
       )
-      : bots.map(botNode => renderBotGroup(botNode, node.nodeId, node));
+      : bots.map(botNode => renderBotGroup(botNode, node.nodeId, node, bots));
+
+    const deviceIds = effectiveTreeGroups?.map(group => group.node.nodeId) ?? [];
+    const deviceDragBindings = deviceIds.length > 1
+      ? bindGroupDrag(
+        { kind: "device", id: node.nodeId, pinned: isDevicePinned },
+        deviceIds,
+        candidateId => pinnedItems.devices.includes(candidateId),
+      )
+      : undefined;
 
     return (
       <ChannelTreeGroupRow
@@ -772,6 +820,7 @@ export function ChannelSidebar({
         actions={groupActions}
         actionCount={actionCount}
         menuOpen={isMenuOpen}
+        dragBindings={deviceDragBindings}
         className="cxc-channel-device-group"
         dataAttributes={{
           "data-device-group": node.nodeId,
@@ -804,56 +853,19 @@ export function ChannelSidebar({
       data-channel-tree-depth={String(resolvedTreeDepth)}
     >
       {headerHosted ? null : (
-        <header className="cxc-sidebar-header">
-          <div className="cxc-sidebar-header-leading">
-            <span className="cxc-sidebar-title-icon-slot" aria-hidden="true">
-              <Icon name="host:hierarchy" className="cxc-sidebar-title-icon" />
-            </span>
-            <h2 className="cxc-pane-title">{copy(locale, "accounts.short")}</h2>
-          </div>
-          <div className="cxc-sidebar-header-actions">
-            <ToolbarIconAction
-              HostIconButton={HostIconButton}
-              icon={<Icon name="search" className="cxc-toolbar-icon" />}
-              label={copy(locale, "search.connections")}
-              active={searchOpen || hasFilter}
-              ariaExpanded={searchOpen}
-              ariaPressed={searchOpen || hasFilter}
-              dataFilterActive={!searchOpen && hasFilter}
-              onClick={() => setSearchOpen(!searchOpen)}
-            />
-            {canCreate && onCreate
-              ? (
-                <ToolbarIconAction
-                  HostIconButton={HostIconButton}
-                  icon={<Icon name="host:new" className="cxc-toolbar-icon" />}
-                  label={copy(locale, "create")}
-                  onClick={() => onCreate()}
-                />
-              )
-              : null}
-            {canOpenSettings && onOpenSettings
-              ? (
-                <ToolbarIconAction
-                  HostIconButton={HostIconButton}
-                  icon={<Icon name="host:settings" className="cxc-toolbar-icon" />}
-                  label={copy(locale, settingsLabelKey)}
-                  onClick={onOpenSettings}
-                />
-              )
-              : null}
-            {onCollapseList
-              ? (
-                <ToolbarIconAction
-                  HostIconButton={HostIconButton}
-                  icon={<Icon name="host:sidebar-collapse" className="cxc-toolbar-icon" />}
-                  label={copy(locale, "sidebar.collapse")}
-                  onClick={onCollapseList}
-                />
-              )
-              : null}
-          </div>
-        </header>
+        <ChannelSidebarHeader
+          HostIconButton={HostIconButton}
+          locale={locale}
+          searchOpen={searchOpen}
+          hasFilter={hasFilter}
+          canCreate={canCreate}
+          canOpenSettings={canOpenSettings}
+          settingsLabelKey={settingsLabelKey}
+          onToggleSearch={() => setSearchOpen(!searchOpen)}
+          onCreate={onCreate ? () => onCreate() : undefined}
+          onOpenSettings={onOpenSettings}
+          onCollapseList={onCollapseList}
+        />
       )}
 
       {searchOpen
@@ -947,7 +959,9 @@ export function ChannelSidebar({
           )
           : resolvedTreeDepth === 1
           ? renderTreeContainer(renderBotChildren(effectiveFlatBots[0]!, undefined, localDeviceNode))
-          : renderTreeContainer(effectiveFlatBots.map(botNode => renderBotGroup(botNode, undefined, localDeviceNode)))}
+          : renderTreeContainer(
+            effectiveFlatBots.map(botNode => renderBotGroup(botNode, undefined, localDeviceNode, effectiveFlatBots)),
+          )}
       </div>
 
       <ChannelTreeContextMenu

@@ -10,6 +10,7 @@ import {
   resolveChannelTreeDepth,
   useChannelTreeConversations,
 } from "../channel-tree-conversations.js";
+import { type ChannelTreeOrder, readTreeOrder, writeTreeOrder } from "../channel-tree-order.js";
 import { resolveWorkspaceColumns } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import { buildDeviceNodes, type MeshChannelNode, useMeshChannelOverview } from "../mesh-channels.js";
@@ -77,6 +78,7 @@ export function ChannelList(props: ChannelPageProps) {
   );
   const [hiddenNodeIds, setHiddenNodeIds] = useState<readonly string[]>(() => readHiddenNodeIds());
   const [pinnedItems, setPinnedItems] = useState<ChannelPinnedItems>(() => readPinnedItems());
+  const [treeOrder, setTreeOrder] = useState<ChannelTreeOrder>(() => readTreeOrder());
   const visibleDevices = useMemo(
     () => filterVisibleDeviceNodes(devices, hiddenNodeIds),
     [devices, hiddenNodeIds],
@@ -442,6 +444,11 @@ export function ChannelList(props: ChannelPageProps) {
       allDevices={devices}
       hiddenNodeIds={hiddenNodeIds}
       pinnedItems={pinnedItems}
+      treeOrder={treeOrder}
+      onTreeOrderChange={next => {
+        setTreeOrder(next);
+        writeTreeOrder(next);
+      }}
       onTogglePinDevice={handleTogglePinDevice}
       onTogglePinBot={handleTogglePinBot}
       onTogglePinConversation={handleTogglePinConversation}

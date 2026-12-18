@@ -94,6 +94,16 @@ function createStubUiRuntime(includeModernPrimitives) {
           )
           : null,
       );
+    ui.MessageComposer = ({ value, placeholder, topSlot, leadingActions, submitLabel }) =>
+      createElement(
+        "div",
+        { "data-stub-message-composer": "true", "data-placeholder": placeholder, "data-submit-label": submitLabel },
+        topSlot,
+        createElement("textarea", { value, readOnly: true, placeholder }),
+        leadingActions,
+      );
+    ui.MarkdownViewer = ({ source, className }) =>
+      createElement("div", { "data-stub-markdown-viewer": "true", className }, source);
   }
   return {
     React,

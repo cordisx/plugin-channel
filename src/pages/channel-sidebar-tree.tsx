@@ -1,14 +1,173 @@
 import type { BrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
-import { type KeyboardEvent, type ReactNode, useState } from "cordisx/react";
+import { type HTMLAttributes, type KeyboardEvent, type ReactNode, useRef, useState } from "cordisx/react";
 import { Icon } from "cordisx/ui";
 import { formatRelativeChatTime, type MeshChannelConversationItem } from "../channel-chat-api.js";
+import {
+  type ChannelTreeOrder,
+  readTreeOrder,
+  reorderBucketIds,
+  type TreeDropPosition,
+  updateBotTreeOrder,
+  updateDeviceTreeOrder,
+  writeTreeOrder,
+} from "../channel-tree-order.js";
 import type { HostBrandIconComponent, HostIconButtonComponent, HostNavTreePrimitives } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import type { MeshChannelNode } from "../mesh-channels.js";
 import { channelPlatformIcon } from "../platform-icons.js";
 import { connectionStatusTone } from "../workspace-model.js";
 import { PinIcon } from "./channel-device-visibility.js";
+
+export interface ChannelTreeDragDescriptor {
+  readonly kind: "device" | "bot";
+  readonly id: string;
+  readonly scopeNodeId?: string;
+  readonly pinned: boolean;
+}
+
+type DivDragEvent = Parameters<NonNullable<HTMLAttributes<HTMLDivElement>["onDragStart"]>>[0];
+
+export interface ChannelTreeRowDragBindings {
+  readonly draggable: true;
+  readonly dragging: boolean;
+  readonly dropPosition?: TreeDropPosition | undefined;
+  readonly onDragStart: (event: DivDragEvent) => void;
+  readonly onDragOver: (event: DivDragEvent) => void;
+  readonly onDragLeave: (event: DivDragEvent) => void;
+  readonly onDrop: (event: DivDragEvent) => void;
+  readonly onDragEnd: (event: DivDragEvent) => void;
+}
+
+function isActionTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const closest = Reflect.get(target, "closest");
+  if (typeof closest !== "function") return false;
+  return Boolean(
+    (closest as (selector: string) => Element | null).call(
+      target,
+      ".cxc-group-actions-slot, .cxc-group-action-btn, .cxc-tree-menu-anchor, [role='menu']",
+    ),
+  );
+}
+
+function resolveDropPosition(event: DivDragEvent): TreeDropPosition {
+  const current = event.currentTarget;
+  const rect = typeof current?.getBoundingClientRect === "function" ? current.getBoundingClientRect() : undefined;
+  if (!rect || rect.height <= 0) return "after";
+  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+export function useChannelTreeDrag(options: {
+  readonly controlledOrder?: ChannelTreeOrder | undefined;
+  readonly onOrderChange?: ((next: ChannelTreeOrder) => void) | undefined;
+}) {
+  const [uncontrolledOrder, setUncontrolledOrder] = useState<ChannelTreeOrder>(() => readTreeOrder());
+  const treeOrder = options.controlledOrder ?? uncontrolledOrder;
+  const [dragging, setDragging] = useState<ChannelTreeDragDescriptor | undefined>(undefined);
+  const [dropTarget, setDropTarget] = useState<
+    { readonly key: string; readonly position: TreeDropPosition } | undefined
+  >(undefined);
+  const activeDragRef = useRef<ChannelTreeDragDescriptor | undefined>(undefined);
+
+  const commitOrder = (next: ChannelTreeOrder) => {
+    if (options.controlledOrder === undefined) setUncontrolledOrder(next);
+    writeTreeOrder(next);
+    options.onOrderChange?.(next);
+  };
+
+  const clearDrag = () => {
+    activeDragRef.current = undefined;
+    setDragging(undefined);
+    setDropTarget(undefined);
+  };
+
+  const dragKey = (desc: ChannelTreeDragDescriptor): string => `${desc.kind}::${desc.scopeNodeId ?? ""}::${desc.id}`;
+
+  const canDropOnto = (
+    source: ChannelTreeDragDescriptor | undefined,
+    target: ChannelTreeDragDescriptor,
+  ): boolean =>
+    Boolean(
+      source
+        && source.kind === target.kind
+        && source.scopeNodeId === target.scopeNodeId
+        && source.pinned === target.pinned
+        && source.id !== target.id,
+    );
+
+  const bindGroupDrag = (
+    desc: ChannelTreeDragDescriptor,
+    bucketOrderedIds: readonly string[],
+    isIdPinned: (id: string) => boolean,
+  ): ChannelTreeRowDragBindings => {
+    const key = dragKey(desc);
+    return {
+      draggable: true,
+      dragging: dragging !== undefined && dragKey(dragging) === key,
+      dropPosition: dropTarget?.key === key ? dropTarget.position : undefined,
+      onDragStart: event => {
+        if (isActionTarget(event.target)) {
+          event.preventDefault();
+          return;
+        }
+        event.stopPropagation();
+        activeDragRef.current = desc;
+        setDragging(desc);
+        setDropTarget(undefined);
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData?.("text/plain", key);
+        }
+      },
+      onDragOver: event => {
+        const source = activeDragRef.current;
+        if (!canDropOnto(source, desc)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        const position = resolveDropPosition(event);
+        setDropTarget(current => current?.key === key && current.position === position ? current : { key, position });
+      },
+      onDragLeave: event => {
+        const related = event.relatedTarget as Node | null;
+        if (related && event.currentTarget?.contains?.(related)) return;
+        setDropTarget(current => (current?.key === key ? undefined : current));
+      },
+      onDrop: event => {
+        const source = activeDragRef.current;
+        if (!canDropOnto(source, desc) || !source) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const position = resolveDropPosition(event);
+        const existingSaved = desc.kind === "device"
+          ? treeOrder.devices
+          : (treeOrder.botsByDevice[desc.scopeNodeId ?? "local"] ?? []);
+        const nextIds = reorderBucketIds({
+          visibleOrderedIds: bucketOrderedIds,
+          existingSavedIds: existingSaved,
+          draggedId: source.id,
+          targetId: desc.id,
+          position,
+          isPinned: isIdPinned,
+        });
+        if (nextIds) {
+          const nextOrder = desc.kind === "device"
+            ? updateDeviceTreeOrder(treeOrder, nextIds)
+            : updateBotTreeOrder(treeOrder, desc.scopeNodeId ?? "local", nextIds);
+          commitOrder(nextOrder);
+        }
+        clearDrag();
+      },
+      onDragEnd: event => {
+        event.stopPropagation();
+        clearDrag();
+      },
+    };
+  };
+
+  return { treeOrder, bindGroupDrag };
+}
 
 function rasterDataUrl(mediaType: string, data: string): string {
   return `data:${mediaType};base64,${data}`;
@@ -246,6 +405,85 @@ export function ToolbarIconAction({
   );
 }
 
+export function ChannelSidebarHeader({
+  HostIconButton,
+  locale,
+  searchOpen,
+  hasFilter,
+  canCreate,
+  canOpenSettings,
+  settingsLabelKey,
+  onToggleSearch,
+  onCreate,
+  onOpenSettings,
+  onCollapseList,
+}: {
+  readonly HostIconButton: HostIconButtonComponent | undefined;
+  readonly locale: string;
+  readonly searchOpen: boolean;
+  readonly hasFilter: boolean;
+  readonly canCreate: boolean;
+  readonly canOpenSettings: boolean;
+  readonly settingsLabelKey: "settings.title" | "policy.configure";
+  readonly onToggleSearch: () => void;
+  readonly onCreate?: (() => void) | undefined;
+  readonly onOpenSettings?: (() => void) | undefined;
+  readonly onCollapseList?: (() => void) | undefined;
+}) {
+  return (
+    <header className="cxc-sidebar-header">
+      <div className="cxc-sidebar-header-leading">
+        <span className="cxc-sidebar-title-icon-slot" aria-hidden="true">
+          <Icon name="host:hierarchy" className="cxc-sidebar-title-icon" />
+        </span>
+        <h2 className="cxc-pane-title">{copy(locale, "accounts.short")}</h2>
+      </div>
+      <div className="cxc-sidebar-header-actions">
+        <ToolbarIconAction
+          HostIconButton={HostIconButton}
+          icon={<Icon name="search" className="cxc-toolbar-icon" />}
+          label={copy(locale, "search.connections")}
+          active={searchOpen || hasFilter}
+          ariaExpanded={searchOpen}
+          ariaPressed={searchOpen || hasFilter}
+          dataFilterActive={!searchOpen && hasFilter}
+          onClick={onToggleSearch}
+        />
+        {canCreate && onCreate
+          ? (
+            <ToolbarIconAction
+              HostIconButton={HostIconButton}
+              icon={<Icon name="host:new" className="cxc-toolbar-icon" />}
+              label={copy(locale, "create")}
+              onClick={onCreate}
+            />
+          )
+          : null}
+        {canOpenSettings && onOpenSettings
+          ? (
+            <ToolbarIconAction
+              HostIconButton={HostIconButton}
+              icon={<Icon name="host:settings" className="cxc-toolbar-icon" />}
+              label={copy(locale, settingsLabelKey)}
+              onClick={onOpenSettings}
+            />
+          )
+          : null}
+        {onCollapseList
+          ? (
+            <ToolbarIconAction
+              HostIconButton={HostIconButton}
+              icon={<Icon name="host:sidebar-collapse" className="cxc-toolbar-icon" />}
+              label={copy(locale, "sidebar.collapse")}
+              onClick={onCollapseList}
+            />
+          )
+          : null}
+      </div>
+    </header>
+  );
+}
+
 export function ChannelConversationTreeLeaf({
   HostNavTree,
   locale,
@@ -416,6 +654,7 @@ export function ChannelTreeGroupRow({
   toggleClassName,
   dataAttributes,
   toggleDataAttributes,
+  dragBindings,
   onExpandedChange,
   onContextMenu,
   children,
@@ -437,12 +676,26 @@ export function ChannelTreeGroupRow({
   readonly toggleClassName?: string;
   readonly dataAttributes: Readonly<Record<string, string | undefined>>;
   readonly toggleDataAttributes?: Readonly<Record<string, string | undefined>>;
+  readonly dragBindings?: ChannelTreeRowDragBindings | undefined;
   readonly onExpandedChange: (next: boolean) => void;
   readonly onContextMenu?:
     | ((event: { preventDefault: () => void; stopPropagation: () => void; clientX: number; clientY: number }) => void)
     | undefined;
   readonly children: ReactNode;
 }) {
+  const dragProps = dragBindings
+    ? {
+      draggable: dragBindings.draggable,
+      "data-dragging": dragBindings.dragging ? "true" : undefined,
+      "data-drop-position": dragBindings.dropPosition,
+      onDragStart: dragBindings.onDragStart,
+      onDragOver: dragBindings.onDragOver,
+      onDragLeave: dragBindings.onDragLeave,
+      onDrop: dragBindings.onDrop,
+      onDragEnd: dragBindings.onDragEnd,
+    }
+    : {};
+
   const pinBadge = pinned
     ? (
       <span
@@ -480,6 +733,7 @@ export function ChannelTreeGroupRow({
         {...(onContextMenu === undefined ? {} : { onContextMenu })}
         {...(menuOpen ? { "data-menu-open": "true" } : {})}
         {...(pinned ? { "data-pinned": "true" } : {})}
+        {...dragProps}
         {...dataAttributes}
         onExpandedChange={onExpandedChange}
       >
@@ -497,6 +751,7 @@ export function ChannelTreeGroupRow({
       data-has-active={active ? "true" : undefined}
       data-menu-open={menuOpen ? "true" : undefined}
       data-pinned={pinned ? "true" : undefined}
+      {...dragProps}
       {...dataAttributes}
     >
       <div

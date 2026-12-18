@@ -18,6 +18,7 @@ import { copy, type CopyKey } from "../locales.js";
 import type { MeshChannelAccount, MeshChannelNode } from "../mesh-channels.js";
 import type { ChannelPageProps } from "../page-types.js";
 import { connectionDisplayName } from "../workspace-model.js";
+import { ChannelChatSettingsDrawer } from "./channel-chat-settings-drawer.js";
 import { type ChannelChatEmptyStateKind, ChannelChatStream } from "./channel-chat-stream.js";
 
 const CHAT_MESSAGE_REVALIDATE_MS = 7_000;
@@ -104,6 +105,7 @@ export function ChannelChatPane({
   const [bindings, setBindings] = useState<readonly MeshChannelBindingItem[]>(() => initialBindings ?? []);
   const [sending, setSending] = useState(false);
   const [sendUnsupported, setSendUnsupported] = useState(false);
+  const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
 
   const msgRequestRef = useRef<AbortController | undefined>(undefined);
   const bindRequestRef = useRef<AbortController | undefined>(undefined);
@@ -224,10 +226,12 @@ export function ChannelChatPane({
 
   useEffect(() => {
     setSendUnsupported(false);
+    setChatSettingsOpen(false);
   }, [connectionKey]);
 
   useEffect(() => {
     if (!conversation) {
+      setChatSettingsOpen(false);
       msgRequestRef.current?.abort();
       bindRequestRef.current?.abort();
       msgInFlightRef.current = false;
@@ -396,6 +400,25 @@ export function ChannelChatPane({
     });
   }, [locale, pageProps.notifications]);
 
+  const handleCopyMessage = useCallback(async (text: string): Promise<boolean> => {
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clipboard || typeof clipboard.writeText !== "function") return false;
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const handleSettingsNotify = useCallback((type: "success" | "error", message: string) => {
+    pageProps.notifications.show({
+      kind: type === "success" ? "channel.chat-settings.saved" : "channel.chat-settings.failed",
+      type,
+      message,
+    });
+  }, [pageProps.notifications]);
+
   const sendDisabledReason: CopyKey | undefined = !node.online && !node.isSelf
     ? "chat.composer.offline"
     : account.connectionState === "disabled" || account.connectionState === "stopped"
@@ -447,9 +470,11 @@ export function ChannelChatPane({
         sending={sending}
         narrow={narrow}
         listCollapsed={listCollapsed}
+        chatSettingsOpen={chatSettingsOpen}
         onReturnToList={onReturnToList}
         onExpandList={onExpandList}
         onOpenSettings={onOpenSettings}
+        onOpenChatSettings={conversation ? () => setChatSettingsOpen(current => !current) : undefined}
         onRetryConversations={onRetryConversations}
         onRetryLoad={() => {
           if (conversation) void loadMessages(conversation);
@@ -469,7 +494,33 @@ export function ChannelChatPane({
         onOpenSession={handleOpenSession}
         onOpenNewTab={handleOpenNewTab}
         onCopyLink={handleCopyLink}
+        onCopyMessage={handleCopyMessage}
       />
+      {conversation && chatSettingsOpen
+        ? (
+          <ChannelChatSettingsDrawer
+            open={chatSettingsOpen}
+            locale={locale}
+            node={node}
+            selfNodeId={selfNodeId}
+            connectionToken={chatTarget.mode === "http"
+              ? chatTarget.connectionToken
+              : (account.meshConnectionToken ?? account.connectionToken)}
+            conversation={conversation}
+            canQueryHttp={chatTarget.mode === "http"}
+            onClose={() => setChatSettingsOpen(false)}
+            onOpenBotSettings={() => {
+              setChatSettingsOpen(false);
+              onOpenSettings();
+            }}
+            onOpenSession={handleOpenSession}
+            onSaved={() => {
+              void loadBindings(conversation);
+            }}
+            onNotify={handleSettingsNotify}
+          />
+        )
+        : null}
     </main>
   );
 }

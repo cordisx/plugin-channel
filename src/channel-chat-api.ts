@@ -38,12 +38,16 @@ export interface MeshChannelMessageSourceSession {
   readonly origin?: "cli" | "binding" | "manual";
 }
 
+export type MeshChannelMessageSenderRole = "user" | "bot" | "system";
+
 export interface MeshChannelMessageItem {
   readonly messageId: string;
   readonly direction: "inbound" | "outbound";
   readonly isBot: boolean;
   readonly senderName?: string;
   readonly senderId?: string;
+  readonly senderAvatar?: string;
+  readonly senderRole?: MeshChannelMessageSenderRole;
   readonly text: string;
   readonly occurredAt: string;
   readonly state?: string;
@@ -138,8 +142,19 @@ function normalizeSourceOrigin(value: unknown): "cli" | "binding" | "manual" | u
 function normalizeSafeAvatarUrl(value: unknown): string | undefined {
   const url = asString(value);
   if (!url) return undefined;
-  if (url.startsWith("https://") || url.startsWith("http://") || url.startsWith("/")) return url;
+  if (
+    url.startsWith("https://")
+    || url.startsWith("http://")
+    || url.startsWith("/")
+    || /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/iu.test(url)
+  ) {
+    return url;
+  }
   return undefined;
+}
+
+function normalizeSenderRole(value: unknown): MeshChannelMessageSenderRole | undefined {
+  return value === "user" || value === "bot" || value === "system" ? value : undefined;
 }
 
 export function normalizeConversationItem(raw: unknown): MeshChannelConversationItem | undefined {
@@ -199,6 +214,8 @@ export function normalizeMessageItem(raw: unknown): MeshChannelMessageItem | und
   const isBot = record?.isBot === true || direction === "outbound";
   const senderName = asString(record?.senderName);
   const senderId = asString(record?.senderId);
+  const senderAvatar = normalizeSafeAvatarUrl(record?.senderAvatar);
+  const senderRole = normalizeSenderRole(record?.senderRole);
   const text = asRawString(record?.text) ?? "";
   const occurredAt = asString(record?.occurredAt) ?? new Date(0).toISOString();
   const state = asString(record?.state);
@@ -214,6 +231,8 @@ export function normalizeMessageItem(raw: unknown): MeshChannelMessageItem | und
     occurredAt,
     ...(senderName === undefined ? {} : { senderName }),
     ...(senderId === undefined ? {} : { senderId }),
+    ...(senderAvatar === undefined ? {} : { senderAvatar }),
+    ...(senderRole === undefined ? {} : { senderRole }),
     ...(state === undefined ? {} : { state }),
     ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
     ...(sessionName === undefined ? {} : { sessionName }),
@@ -690,4 +709,91 @@ export function formatChatMessageTime(iso: string, locale: string, nowMs = Date.
     minute: "2-digit",
     hour12: false,
   });
+}
+
+const RAW_EXTERNAL_SENDER_ID_RE = /^(?:ou|on|oc|cli|om|u|user)_[a-zA-Z0-9_-]{8,}$/u;
+const LONG_OPAQUE_HEX_ID_RE = /^[a-f0-9]{16,}$/iu;
+
+/** Detect raw platform external IDs (e.g. Feishu `ou_...` / `on_...`) that should never be dumped bare as display names. */
+export function isRawExternalSenderId(value: string | undefined): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  return RAW_EXTERNAL_SENDER_ID_RE.test(trimmed) || LONG_OPAQUE_HEX_ID_RE.test(trimmed);
+}
+
+export interface FormattedChannelSender {
+  readonly label: string;
+  readonly tooltip?: string;
+  readonly isFallbackId: boolean;
+}
+
+/** Resolve a crisp human-readable sender name, replacing raw platform IDs (`ou_...` / `on_...`) with a compact member label + tooltip. */
+export function formatChannelSenderName(
+  message: Pick<MeshChannelMessageItem, "direction" | "isBot" | "senderName" | "senderId" | "senderRole">,
+  options: { readonly locale: string; readonly botDisplayName: string },
+): FormattedChannelSender {
+  const outbound = message.direction === "outbound" || message.isBot || message.senderRole === "bot";
+  const rawName = message.senderName?.trim();
+  const rawId = message.senderId?.trim();
+  if (outbound) {
+    const label = rawName && !isRawExternalSenderId(rawName)
+      ? rawName
+      : (options.botDisplayName || copy(options.locale, "chat.bot-label"));
+    return {
+      label,
+      ...(rawId ? { tooltip: rawId } : {}),
+      isFallbackId: false,
+    };
+  }
+  if (rawName && !isRawExternalSenderId(rawName)) {
+    return {
+      label: rawName,
+      ...(rawId && rawId !== rawName ? { tooltip: rawId } : {}),
+      isFallbackId: false,
+    };
+  }
+  const opaqueId = rawId ?? (rawName && isRawExternalSenderId(rawName) ? rawName : undefined);
+  if (opaqueId) {
+    const suffix = opaqueId.slice(-5);
+    return {
+      label: formatCopy(options.locale, "chat.member-short", { suffix }),
+      tooltip: opaqueId,
+      isFallbackId: true,
+    };
+  }
+  return {
+    label: copy(options.locale, "chat.member-fallback"),
+    isFallbackId: false,
+  };
+}
+
+/** Derive a 1-2 character monogram for circular fallback avatars when no photo URL is available. */
+export function senderAvatarInitials(displayName: string, isFallbackId: boolean): string | undefined {
+  if (isFallbackId) return undefined;
+  const cleaned = displayName.trim();
+  if (!cleaned) return undefined;
+  const parts = cleaned.split(/\s+/u).filter(Boolean);
+  if (parts.length >= 2) {
+    const first = Array.from(parts[0]!)[0] ?? "";
+    const second = Array.from(parts[1]!)[0] ?? "";
+    const combined = `${first}${second}`.toUpperCase();
+    return combined || undefined;
+  }
+  const chars = Array.from(cleaned);
+  const firstChar = chars[0];
+  if (!firstChar) return undefined;
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(firstChar)) {
+    return firstChar;
+  }
+  return firstChar.toUpperCase();
+}
+
+/** Deterministic soft palette slot (0..5) keyed by sender identity so group members remain visually distinct. */
+export function senderAvatarToneIndex(seed: string): number {
+  let hash = 0;
+  for (let idx = 0; idx < seed.length; idx += 1) {
+    hash = ((hash << 5) - hash + seed.charCodeAt(idx)) | 0;
+  }
+  return Math.abs(hash) % 6;
 }

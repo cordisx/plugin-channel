@@ -546,7 +546,8 @@ test("ChannelChatPane renders full-width chat stream (no middle conversation col
     /href="\/manager\/app\/conversations%3Aopen-web\/web-chat-session\?p\.providerId=%22mesh%3Anode-gear%3Acodex%22&amp;p\.sessionId=%22sess-bound-1%22"/,
   );
   assert.match(html, /data-channel-open-settings="true"/);
-  assert.match(html, /aria-label="渠道设置"/);
+  assert.match(html, /data-channel-open-chat-settings="true"/);
+  assert.match(html, /aria-label="群聊设置"/);
 
   // Message stream renders inbound left, outbound right, reply quote, hover reply button, and CLI deep-link chip.
   assert.match(html, /data-channel-message="om_1" data-direction="inbound"/);
@@ -622,13 +623,14 @@ test("ChannelChatPane shows bot identity header + friendly upgrade notice for ol
   assert.match(disabledHtml, /连接已停用/);
 });
 
-test("ChannelChatContextMenu renders open-source, open-new-tab, copy-link, and reply actions", () => {
+test("ChannelChatContextMenu renders open-source, open-new-tab, copy-link, copy-message, and reply actions", () => {
   const html = renderToStaticMarkup(
     createElement(ChannelChatContextMenu, {
       menu: {
         x: 120,
         y: 200,
         messageId: "om_2",
+        messageText: "构建已全部通过",
         deepLinkUrl:
           "/manager/app/conversations%3Aopen-web/web-chat-session?p.providerId=%22codex%22&p.sessionId=%22s1%22",
         bindingToken: "bind-1",
@@ -639,16 +641,19 @@ test("ChannelChatContextMenu renders open-source, open-new-tab, copy-link, and r
       onOpenSource() {},
       onOpenNewTab() {},
       onCopyLink() {},
+      onCopyMessage() {},
       onReply() {},
     }),
   );
   assert.match(html, /data-channel-chat-context-menu="true"/);
   assert.match(html, /data-context-action="open-source"/);
-  assert.match(html, /打开来源对话/);
+  assert.match(html, /打开对应对话/);
   assert.match(html, /data-context-action="open-new-tab"/);
   assert.match(html, /在新标签页打开/);
   assert.match(html, /data-context-action="copy-link"/);
-  assert.match(html, /复制链接/);
+  assert.match(html, /复制对话链接/);
+  assert.match(html, /data-context-action="copy-message"/);
+  assert.match(html, /复制消息/);
   assert.match(html, /data-context-action="reply"/);
   assert.match(html, /回复此消息/);
 });
