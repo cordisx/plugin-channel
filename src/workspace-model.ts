@@ -39,6 +39,19 @@ export const CHANNEL_STATE_FILTER_OPTIONS = [
 const SELECTION_STORAGE_KEY = "cordisx.channel.workspace.selection/v1";
 const COLLAPSED_DEVICES_STORAGE_KEY = "cordisx.channel.workspace.collapsed-devices/v1";
 export const HIDDEN_NODES_STORAGE_KEY = "cordisx:channel:hidden-nodes:v1";
+export const PINNED_ITEMS_STORAGE_KEY = "cordisx:channel:pinned-items:v1";
+
+export interface ChannelPinnedItems {
+  readonly devices: readonly string[];
+  readonly bots: readonly string[];
+  readonly conversations: readonly string[];
+}
+
+export const EMPTY_PINNED_ITEMS: ChannelPinnedItems = {
+  devices: [],
+  bots: [],
+  conversations: [],
+};
 
 export interface StoredChannelSelection {
   readonly nodeId?: string;
@@ -380,6 +393,162 @@ export function writeHiddenNodeIds(
   } catch {
     // Ignore storage unavailability in private/sandboxed environments.
   }
+}
+
+function compactUniqueStrings(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (trimmed !== "" && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
+export function readPinnedItems(storage?: Pick<Storage, "getItem"> | null): ChannelPinnedItems {
+  try {
+    const target = storage ?? (typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null);
+    const raw = target?.getItem(PINNED_ITEMS_STORAGE_KEY);
+    if (!raw) return EMPTY_PINNED_ITEMS;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return EMPTY_PINNED_ITEMS;
+    return {
+      devices: compactUniqueStrings(Reflect.get(parsed, "devices")),
+      bots: compactUniqueStrings(Reflect.get(parsed, "bots")),
+      conversations: compactUniqueStrings(Reflect.get(parsed, "conversations")),
+    };
+  } catch {
+    return EMPTY_PINNED_ITEMS;
+  }
+}
+
+export function writePinnedItems(
+  items: ChannelPinnedItems,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const target = storage ?? (typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null);
+    target?.setItem(
+      PINNED_ITEMS_STORAGE_KEY,
+      JSON.stringify({
+        devices: compactUniqueStrings(items.devices),
+        bots: compactUniqueStrings(items.bots),
+        conversations: compactUniqueStrings(items.conversations),
+      }),
+    );
+  } catch {
+    // Ignore storage unavailability in private/sandboxed environments.
+  }
+}
+
+export function canonicalBotPinId(
+  nodeId: string,
+  account: Pick<MeshChannelAccount, "connectionToken" | "meshConnectionToken">,
+): string {
+  return `${nodeId}:${account.meshConnectionToken ?? account.connectionToken}`;
+}
+
+export function canonicalConversationPinId(
+  nodeId: string,
+  account: Pick<MeshChannelAccount, "connectionToken" | "meshConnectionToken">,
+  conversationId: string,
+): string {
+  return `${canonicalBotPinId(nodeId, account)}:${conversationId}`;
+}
+
+export function findBotPinIndex(
+  pinned: ChannelPinnedItems,
+  nodeId: string,
+  account: Pick<MeshChannelAccount, "connectionToken" | "meshConnectionToken">,
+): number {
+  const canonical = canonicalBotPinId(nodeId, account);
+  const idx = pinned.bots.indexOf(canonical);
+  if (idx >= 0) return idx;
+  if (account.meshConnectionToken !== undefined) {
+    return pinned.bots.indexOf(`${nodeId}:${account.connectionToken}`);
+  }
+  return -1;
+}
+
+export function findConversationPinIndex(
+  pinned: ChannelPinnedItems,
+  nodeId: string,
+  account: Pick<MeshChannelAccount, "connectionToken" | "meshConnectionToken">,
+  conversationId: string,
+): number {
+  const canonical = canonicalConversationPinId(nodeId, account, conversationId);
+  const idx = pinned.conversations.indexOf(canonical);
+  if (idx >= 0) return idx;
+  if (account.meshConnectionToken !== undefined) {
+    return pinned.conversations.indexOf(`${nodeId}:${account.connectionToken}:${conversationId}`);
+  }
+  return -1;
+}
+
+export function togglePinnedDevice(pinned: ChannelPinnedItems, nodeId: string): ChannelPinnedItems {
+  const exists = pinned.devices.includes(nodeId);
+  return {
+    ...pinned,
+    devices: exists ? pinned.devices.filter(id => id !== nodeId) : [...pinned.devices, nodeId],
+  };
+}
+
+export function togglePinnedBot(
+  pinned: ChannelPinnedItems,
+  nodeId: string,
+  account: Pick<MeshChannelAccount, "connectionToken" | "meshConnectionToken">,
+): ChannelPinnedItems {
+  const canonical = canonicalBotPinId(nodeId, account);
+  const fallback = `${nodeId}:${account.connectionToken}`;
+  const isPinned = pinned.bots.includes(canonical) || pinned.bots.includes(fallback);
+  return {
+    ...pinned,
+    bots: isPinned
+      ? pinned.bots.filter(id => id !== canonical && id !== fallback)
+      : [...pinned.bots, canonical],
+  };
+}
+
+export function togglePinnedConversation(
+  pinned: ChannelPinnedItems,
+  nodeId: string,
+  account: Pick<MeshChannelAccount, "connectionToken" | "meshConnectionToken">,
+  conversationId: string,
+): ChannelPinnedItems {
+  const canonical = canonicalConversationPinId(nodeId, account, conversationId);
+  const fallback = `${nodeId}:${account.connectionToken}:${conversationId}`;
+  const isPinned = pinned.conversations.includes(canonical) || pinned.conversations.includes(fallback);
+  return {
+    ...pinned,
+    conversations: isPinned
+      ? pinned.conversations.filter(id => id !== canonical && id !== fallback)
+      : [...pinned.conversations, canonical],
+  };
+}
+
+/** Sort items so pinned entries appear first in exact pin order, followed by unpinned entries in original order. */
+export function sortByPinOrder<T>(items: readonly T[], getPinIndex: (item: T) => number): readonly T[] {
+  if (items.length <= 1) return items;
+  let hasPinned = false;
+  const annotated = items.map((item, originalIndex) => {
+    const pinIndex = getPinIndex(item);
+    if (pinIndex >= 0) hasPinned = true;
+    return { item, originalIndex, pinIndex };
+  });
+  if (!hasPinned) return items;
+  annotated.sort((left, right) => {
+    const leftPinned = left.pinIndex >= 0;
+    const rightPinned = right.pinIndex >= 0;
+    if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
+    if (leftPinned && rightPinned) return left.pinIndex - right.pinIndex;
+    return left.originalIndex - right.originalIndex;
+  });
+  return annotated.map(entry => entry.item);
 }
 
 interface ChannelIdentitySnapshot {

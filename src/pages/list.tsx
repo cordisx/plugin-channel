@@ -26,17 +26,25 @@ import {
   type ChannelConnectionSelection,
   type ChannelDetailTab,
   type ChannelDeviceFilter,
+  type ChannelPinnedItems,
   type ChannelStateFilter,
   filterVisibleDeviceNodes,
+  findConversationPinIndex,
   readHiddenNodeIds,
+  readPinnedItems,
   readStoredSelection,
   resolveDetailTab,
   resolveSelectedDeviceConnection,
   selectionKey,
   shouldGroupByDevice,
+  sortByPinOrder,
+  togglePinnedBot,
+  togglePinnedConversation,
+  togglePinnedDevice,
   useChannelWorkspaceModel,
   visibleDetailTabs,
   writeHiddenNodeIds,
+  writePinnedItems,
   writeStoredSelection,
 } from "../workspace-model.js";
 import { ChannelChatPane } from "./channel-chat-pane.js";
@@ -68,6 +76,7 @@ export function ChannelList(props: ChannelPageProps) {
     [localAccounts, snapshot, meshOverview, locale],
   );
   const [hiddenNodeIds, setHiddenNodeIds] = useState<readonly string[]>(() => readHiddenNodeIds());
+  const [pinnedItems, setPinnedItems] = useState<ChannelPinnedItems>(() => readPinnedItems());
   const visibleDevices = useMemo(
     () => filterVisibleDeviceNodes(devices, hiddenNodeIds),
     [devices, hiddenNodeIds],
@@ -161,8 +170,14 @@ export function ChannelList(props: ChannelPageProps) {
 
   const activeBotState = activeBotKey ? conversationsByBot[activeBotKey] : undefined;
   const activeConversation = useMemo(() => {
-    const items = activeBotState?.items ?? [];
-    if (items.length === 0) return undefined;
+    const rawItems = activeBotState?.items ?? [];
+    if (rawItems.length === 0) return undefined;
+    const items = selectedNode && selectedAccount
+      ? sortByPinOrder(
+        rawItems,
+        item => findConversationPinIndex(pinnedItems, selectedNode.nodeId, selectedAccount, item.conversationId),
+      )
+      : rawItems;
     const requestedId = activeBotKey
       ? (selectedConversationByBot[activeBotKey]
         ?? (effectiveSelection ? selectedConversationByBot[effectiveSelection.connectionToken] : undefined))
@@ -172,7 +187,15 @@ export function ChannelList(props: ChannelPageProps) {
       if (matched) return matched;
     }
     return items[0];
-  }, [activeBotState?.items, activeBotKey, effectiveSelection?.connectionToken, selectedConversationByBot]);
+  }, [
+    activeBotState?.items,
+    activeBotKey,
+    effectiveSelection?.connectionToken,
+    pinnedItems,
+    selectedAccount,
+    selectedConversationByBot,
+    selectedNode,
+  ]);
 
   const pendingResolution = configurationOnly && configurationPendingTenantResolution(manager);
   const availableTabs = selectedAccount
@@ -277,6 +300,40 @@ export function ChannelList(props: ChannelPageProps) {
   const handleShowAllDevices = () => {
     setHiddenNodeIds([]);
     writeHiddenNodeIds([]);
+  };
+
+  const handleTogglePinDevice = (nodeId: string) => {
+    setPinnedItems(current => {
+      const next = togglePinnedDevice(current, nodeId);
+      writePinnedItems(next);
+      return next;
+    });
+  };
+
+  const handleTogglePinBot = (connectionToken: string, nodeId?: string) => {
+    const targetNodeId = resolveTargetNodeId(nodeId);
+    const targetAccount = devices
+      .find(device => device.nodeId === targetNodeId)
+      ?.accounts.find(account => account.connectionToken === connectionToken)
+      ?? { connectionToken };
+    setPinnedItems(current => {
+      const next = togglePinnedBot(current, targetNodeId, targetAccount);
+      writePinnedItems(next);
+      return next;
+    });
+  };
+
+  const handleTogglePinConversation = (connectionToken: string, conversationId: string, nodeId?: string) => {
+    const targetNodeId = resolveTargetNodeId(nodeId);
+    const targetAccount = devices
+      .find(device => device.nodeId === targetNodeId)
+      ?.accounts.find(account => account.connectionToken === connectionToken)
+      ?? { connectionToken };
+    setPinnedItems(current => {
+      const next = togglePinnedConversation(current, targetNodeId, targetAccount, conversationId);
+      writePinnedItems(next);
+      return next;
+    });
   };
 
   const handleSelectConnection = (connectionToken: string, nodeId?: string) => {
@@ -384,6 +441,10 @@ export function ChannelList(props: ChannelPageProps) {
       devices={visibleDevices}
       allDevices={devices}
       hiddenNodeIds={hiddenNodeIds}
+      pinnedItems={pinnedItems}
+      onTogglePinDevice={handleTogglePinDevice}
+      onTogglePinBot={handleTogglePinBot}
+      onTogglePinConversation={handleTogglePinConversation}
       onHideDevice={handleHideDevice}
       onToggleDeviceHidden={handleToggleDeviceHidden}
       onShowAllDevices={handleShowAllDevices}

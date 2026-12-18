@@ -5,6 +5,26 @@ import { resolvePopover } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import { formatDeviceGroupLabel, type MeshChannelNode } from "../mesh-channels.js";
 
+/** Crisp 12x12 / 14x14 Lucide Pin glyph aligned to CordisX 1.75 stroke weight. */
+export function PinIcon({ className = "cxc-tree-pin-icon" }: { readonly className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      data-pin-glyph="true"
+      aria-hidden="true"
+    >
+      <path d="M12 17v5" />
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+    </svg>
+  );
+}
+
 /** Crisp 16x16 Lucide EyeOff glyph aligned to CordisX 1.75 stroke weight. */
 export function EyeOffIcon({ className = "cxc-tree-action-icon" }: { readonly className?: string }) {
   return (
@@ -335,21 +355,80 @@ export interface DeviceContextMenuState {
   readonly y: number;
   readonly nodeId: string;
   readonly canAdd: boolean;
+  readonly pinned?: boolean;
 }
 
-/** Right-click context menu for Level-1 Device folder rows (Hide this device / Add connection). */
+export type ChannelTreeContextMenuState =
+  | ({ readonly kind: "device" } & DeviceContextMenuState)
+  | {
+    readonly kind: "bot";
+    readonly x: number;
+    readonly y: number;
+    readonly nodeId: string | undefined;
+    readonly connectionToken: string;
+    readonly pinned: boolean;
+  }
+  | {
+    readonly kind: "conversation";
+    readonly x: number;
+    readonly y: number;
+    readonly nodeId: string | undefined;
+    readonly connectionToken: string;
+    readonly conversationId: string;
+    readonly pinned: boolean;
+  };
+
+/** Right-click / overflow menu for Level-1 Device folder rows (Pin, Hide, Add connection). */
 export function DeviceFolderContextMenu({
   menu,
   locale,
   onClose,
+  onTogglePinDevice,
   onHideDevice,
   onCreateOnDevice,
 }: {
   readonly menu: DeviceContextMenuState | undefined;
   readonly locale: string;
   readonly onClose: () => void;
+  readonly onTogglePinDevice?: ((nodeId: string) => void) | undefined;
   readonly onHideDevice: (nodeId: string) => void;
   readonly onCreateOnDevice?: ((nodeId: string) => void) | undefined;
+}) {
+  return (
+    <ChannelTreeContextMenu
+      menu={menu ? { kind: "device", ...menu } : undefined}
+      locale={locale}
+      onClose={onClose}
+      onTogglePinDevice={onTogglePinDevice}
+      onHideDevice={onHideDevice}
+      onCreateOnDevice={onCreateOnDevice}
+    />
+  );
+}
+
+/** Unified floating context / overflow menu for Level-1 Device, Level-2 Bot, and Level-3 Conversation rows. */
+export function ChannelTreeContextMenu({
+  menu,
+  locale,
+  onClose,
+  onTogglePinDevice,
+  onTogglePinBot,
+  onTogglePinConversation,
+  onHideDevice,
+  onCreateOnDevice,
+  onOpenBotSettings,
+}: {
+  readonly menu: ChannelTreeContextMenuState | undefined;
+  readonly locale: string;
+  readonly onClose: () => void;
+  readonly onTogglePinDevice?: ((nodeId: string) => void) | undefined;
+  readonly onTogglePinBot?: ((connectionToken: string, nodeId?: string) => void) | undefined;
+  readonly onTogglePinConversation?:
+    | ((connectionToken: string, conversationId: string, nodeId?: string) => void)
+    | undefined;
+  readonly onHideDevice?: ((nodeId: string) => void) | undefined;
+  readonly onCreateOnDevice?: ((nodeId: string) => void) | undefined;
+  readonly onOpenBotSettings?: ((connectionToken: string, nodeId?: string) => void) | undefined;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -378,7 +457,7 @@ export function DeviceFolderContextMenu({
   const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1280;
   const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 720;
   const left = Math.max(8, Math.min(menu.x, viewportWidth - 200));
-  const top = Math.max(8, Math.min(menu.y, viewportHeight - 108));
+  const top = Math.max(8, Math.min(menu.y, viewportHeight - 144));
 
   return (
     <div
@@ -386,38 +465,128 @@ export function DeviceFolderContextMenu({
       className="cxc-chat-context-menu"
       role="menu"
       style={{ left: `${left}px`, top: `${top}px` }}
-      data-channel-device-context-menu={menu.nodeId}
+      data-channel-tree-context-menu={menu.kind}
+      {...(menu.kind === "device" ? { "data-channel-device-context-menu": menu.nodeId } : {})}
+      {...(menu.kind === "bot" ? { "data-channel-bot-context-menu": menu.connectionToken } : {})}
+      {...(menu.kind === "conversation" ? { "data-channel-conv-context-menu": menu.conversationId } : {})}
     >
-      <button
-        type="button"
-        role="menuitem"
-        className="cxc-chat-context-menu-item"
-        data-device-context-action="hide"
-        onClick={() => {
-          onHideDevice(menu.nodeId);
-          onClose();
-        }}
-      >
-        <EyeOffIcon className="cxc-chat-context-menu-icon" />
-        <span>{copy(locale, "device.hide")}</span>
-      </button>
-      {menu.canAdd && onCreateOnDevice
+      {menu.kind === "device"
         ? (
-          <button
-            type="button"
-            role="menuitem"
-            className="cxc-chat-context-menu-item"
-            data-device-context-action="add"
-            onClick={() => {
-              onCreateOnDevice(menu.nodeId);
-              onClose();
-            }}
-          >
-            <Icon name="host:new" className="cxc-chat-context-menu-icon" />
-            <span>{copy(locale, "device.add-connection")}</span>
-          </button>
+          <>
+            {onTogglePinDevice
+              ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cxc-chat-context-menu-item"
+                  data-pin-action="device"
+                  data-pinned={menu.pinned ? "true" : "false"}
+                  onClick={() => {
+                    onTogglePinDevice(menu.nodeId);
+                    onClose();
+                  }}
+                >
+                  <PinIcon className="cxc-chat-context-menu-icon" />
+                  <span>{copy(locale, menu.pinned ? "pin.unpin" : "pin.device")}</span>
+                </button>
+              )
+              : null}
+            {onHideDevice
+              ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cxc-chat-context-menu-item"
+                  data-device-context-action="hide"
+                  onClick={() => {
+                    onHideDevice(menu.nodeId);
+                    onClose();
+                  }}
+                >
+                  <EyeOffIcon className="cxc-chat-context-menu-icon" />
+                  <span>{copy(locale, "device.hide")}</span>
+                </button>
+              )
+              : null}
+            {menu.canAdd && onCreateOnDevice
+              ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cxc-chat-context-menu-item"
+                  data-device-context-action="add"
+                  onClick={() => {
+                    onCreateOnDevice(menu.nodeId);
+                    onClose();
+                  }}
+                >
+                  <Icon name="host:new" className="cxc-chat-context-menu-icon" />
+                  <span>{copy(locale, "device.add-connection")}</span>
+                </button>
+              )
+              : null}
+          </>
         )
-        : null}
+        : menu.kind === "bot"
+        ? (
+          <>
+            {onTogglePinBot
+              ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cxc-chat-context-menu-item"
+                  data-pin-action="bot"
+                  data-pinned={menu.pinned ? "true" : "false"}
+                  onClick={() => {
+                    onTogglePinBot(menu.connectionToken, menu.nodeId);
+                    onClose();
+                  }}
+                >
+                  <PinIcon className="cxc-chat-context-menu-icon" />
+                  <span>{copy(locale, menu.pinned ? "pin.unpin" : "pin.bot")}</span>
+                </button>
+              )
+              : null}
+            {onOpenBotSettings
+              ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cxc-chat-context-menu-item"
+                  data-bot-context-action="settings"
+                  onClick={() => {
+                    onOpenBotSettings(menu.connectionToken, menu.nodeId);
+                    onClose();
+                  }}
+                >
+                  <Icon name="host:settings" className="cxc-chat-context-menu-icon" />
+                  <span>{copy(locale, "chat.open-settings")}</span>
+                </button>
+              )
+              : null}
+          </>
+        )
+        : (
+          onTogglePinConversation
+            ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="cxc-chat-context-menu-item"
+                data-pin-action="conversation"
+                data-pinned={menu.pinned ? "true" : "false"}
+                onClick={() => {
+                  onTogglePinConversation(menu.connectionToken, menu.conversationId, menu.nodeId);
+                  onClose();
+                }}
+              >
+                <PinIcon className="cxc-chat-context-menu-icon" />
+                <span>{copy(locale, menu.pinned ? "pin.unpin" : "pin.conversation")}</span>
+              </button>
+            )
+            : null
+        )}
     </div>
   );
 }
