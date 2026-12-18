@@ -1,75 +1,204 @@
-/* Multi-device Mesh grouping, device badges, and target-device creation styles. */
+/* Directory-tree fallback (for legacy Hosts without NavTree) and Mesh detail badges. */
 
-.cxc-device-group {
+.cxc-tree-fallback {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-}
-
-.cxc-device-group + .cxc-device-group {
-  margin-top: 8px;
-}
-
-.cxc-device-group-header {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.cxc-device-group-toggle {
-  display: flex;
-  align-items: center;
   gap: 6px;
-  flex: 1;
   min-width: 0;
-  height: 30px;
-  padding: 0 6px;
+}
+
+.cxc-tree-group-fallback {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cxc-tree-group-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--cx-nav-tree-row-height, 32px);
+  min-height: var(--cx-nav-tree-row-height, 32px);
+  border-radius: var(--cx-action-radius, 8px);
+}
+
+.cxc-tree-group-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--cx-action-radius, 8px);
   background: transparent;
   color: var(--cx-muted, inherit);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
   text-align: start;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  box-sizing: border-box;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
 }
 
-.cxc-device-group-toggle:hover {
-  background: var(--cx-hover, color-mix(in srgb, currentcolor 6%, transparent));
+.cxc-tree-group-header:is(:hover, :focus-within) .cxc-tree-group-toggle {
+  background: var(--cx-hover, color-mix(in srgb, currentcolor 7%, transparent));
   color: var(--cx-text, inherit);
 }
 
-.cxc-device-group-toggle:focus-visible,
-.cxc-device-add-btn:focus-visible {
+.cxc-tree-group-toggle:focus-visible {
   outline: 2px solid var(--cx-focus, currentcolor);
-  outline-offset: -1px;
+  outline-offset: -2px;
 }
 
-.cxc-device-chevron {
+.cxc-tree-group-icon {
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  place-items: center;
+}
+
+.cxc-tree-group-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cxc-tree-group-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cxc-tree-chevron {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  opacity: 0.65;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  opacity: 0.52;
   transform: rotate(90deg);
-  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 130ms ease;
 }
 
-.cxc-device-chevron[data-collapsed="true"] {
+.cxc-tree-chevron[data-collapsed="true"] {
   transform: rotate(0deg);
 }
 
-.cxc-device-chevron-svg {
-  display: block;
-  width: 12px;
-  height: 12px;
+.cxc-tree-group-header:is(:hover, :focus-within) .cxc-tree-chevron {
+  opacity: 0.92;
 }
 
+.cxc-tree-chevron-icon {
+  width: 12px;
+  height: 12px;
+  font-size: 12px;
+}
+
+.cxc-tree-group-actions {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.cxc-tree-group-header:is(:hover, :focus-within) .cxc-tree-group-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.cxc-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+  margin-inline-start: 16px;
+  padding-inline-start: 7px;
+  padding-bottom: 2px;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--cx-border, currentcolor) 55%, transparent);
+}
+
+.cxc-tree-item-fallback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: var(--cx-nav-tree-row-height, 32px);
+  min-height: var(--cx-nav-tree-row-height, 32px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--cx-action-radius, 8px);
+  background: transparent;
+  color: var(--cx-muted, inherit);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.35;
+  text-align: start;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+
+.cxc-tree-item-fallback:hover:not(:disabled),
+.cxc-tree-item-fallback:focus-visible {
+  background: var(--cx-hover, color-mix(in srgb, currentcolor 8%, transparent));
+  color: var(--cx-text, inherit);
+}
+
+.cxc-tree-item-fallback:is([aria-current="page"], [data-active="true"], [data-selected="true"]) {
+  background: var(
+    --cx-hover,
+    color-mix(in srgb, currentcolor 10%, transparent)
+  );
+  color: var(--cx-text, inherit);
+  font-weight: 560;
+}
+
+.cxc-tree-item-fallback:focus-visible {
+  outline: 2px solid var(--cx-focus, currentcolor);
+  outline-offset: -2px;
+}
+
+.cxc-tree-item-icon {
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  place-items: center;
+}
+
+.cxc-tree-item-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Detail pane device status pill and remote configuration helpers */
 .cxc-device-dot {
   width: 7px;
   height: 7px;
@@ -80,72 +209,6 @@
 
 .cxc-device-dot[data-online="true"] {
   background: #22c55e;
-}
-
-.cxc-device-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cxc-device-count {
-  margin-inline-start: auto;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, currentcolor 7%, transparent);
-  color: var(--cx-muted, inherit);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.cxc-device-add-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--cx-action-radius, 8px);
-  background: transparent;
-  color: var(--cx-muted, inherit);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.cxc-device-add-btn:hover:not(:disabled) {
-  background: var(--cx-hover, color-mix(in srgb, currentcolor 8%, transparent));
-  color: var(--cx-text, inherit);
-}
-
-.cxc-device-add-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.cxc-device-add-icon {
-  width: 14px;
-  height: 14px;
-  font-size: 14px;
-}
-
-.cxc-device-group-items {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-inline-start: 6px;
-}
-
-.cxc-device-group-empty {
-  margin: 0;
-  padding: 6px 10px;
-  font-size: 12px;
-  color: var(--cx-muted, inherit);
-  opacity: 0.78;
 }
 
 .cxc-detail-device-pill {
@@ -188,9 +251,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cxc-device-group-toggle,
-  .cxc-device-chevron,
-  .cxc-device-add-btn {
+  .cxc-tree-group-toggle,
+  .cxc-tree-chevron,
+  .cxc-tree-group-actions,
+  .cxc-tree-item-fallback {
     transition: none;
   }
 }

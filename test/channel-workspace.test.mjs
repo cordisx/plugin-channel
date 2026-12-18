@@ -103,6 +103,7 @@ const hooks = registerHooks({
 });
 
 const workspaceModel = await import("../dist/workspace-model.js");
+const hostWorkspace = await import("../dist/host-workspace.js");
 const { ChannelList } = await import("../dist/pages/list.js");
 const { ChannelSidebar } = await import("../dist/pages/channel-sidebar.js");
 const { ChannelDetailPane } = await import("../dist/pages/channel-detail-pane.js");
@@ -289,9 +290,54 @@ test("workspace selection storage persists and safely ignores malformed entries"
 
   map.set("cordisx.channel.workspace.selection/v1", JSON.stringify({ connectionToken: "c1", tab: "invalid" }));
   assert.deepEqual(workspaceModel.readStoredSelection(storage), { connectionToken: "c1" });
+
+  workspaceModel.writeCollapsedDevices({ "node-a": true, "node-b": false }, storage);
+  assert.deepEqual(workspaceModel.readCollapsedDevices(storage), { "node-a": true });
+  map.set("cordisx.channel.workspace.collapsed-devices/v1", "{bad");
+  assert.deepEqual(workspaceModel.readCollapsedDevices(storage), {});
 });
 
-test("ChannelList renders master-detail split layout with Host WorkspaceColumns and auto-selects first connection", () => {
+test("createChannelHeaderBridge binds toggle-search and openCreate dynamically and disposes cleanly", () => {
+  const registered = new Map();
+  let disposedCount = 0;
+  const commands = {
+    register(meta, handler) {
+      registered.set(meta.id, { meta, handler });
+      return () => {
+        registered.delete(meta.id);
+        disposedCount += 1;
+      };
+    },
+  };
+  const bridge = hostWorkspace.createChannelHeaderBridge(commands, { namespace: "channel", key: "search.connections" });
+  assert.equal(registered.size, 0);
+  assert.equal(bridge.tryOpenCreate(), false);
+
+  let toggled = 0;
+  let created = 0;
+  const unbind = bridge.bind({
+    toggleSearch: () => {
+      toggled += 1;
+    },
+    openCreate: () => {
+      created += 1;
+      return true;
+    },
+  });
+  assert.equal(registered.has("toggle-search"), true);
+  registered.get("toggle-search").handler();
+  assert.equal(toggled, 1);
+  assert.equal(bridge.tryOpenCreate(), true);
+  assert.equal(created, 1);
+
+  unbind();
+  assert.equal(registered.has("toggle-search"), false);
+  assert.equal(disposedCount, 1);
+  assert.equal(bridge.tryOpenCreate(), false);
+  bridge.dispose();
+});
+
+test("ChannelList renders master-detail split layout with Host WorkspaceColumns, collapsed search by default, and single-line tree leaves", () => {
   globalThis.__channelEnableWorkspaceColumns = true;
   try {
     const manager = createManager();
@@ -302,7 +348,11 @@ test("ChannelList renders master-detail split layout with Host WorkspaceColumns 
     assert.match(html, /data-channel-detail-pane="conn-feishu-1"/);
     assert.match(html, /data-selected="true" data-connection-token="conn-feishu-1"/);
     assert.match(html, /CordisX Channel 联调/);
-    assert.match(html, /飞书 · 已连接/);
+    // Full platform + state is provided in the compact leaf tooltip (no bloated 2-line card subtitle).
+    assert.match(html, /title="CordisX Channel 联调 · 飞书 · 已连接"/);
+    assert.doesNotMatch(html, /cxc-connection-summary/);
+    // Search/filter drawer is collapsed by default (opened via header search icon).
+    assert.doesNotMatch(html, /data-channel-sidebar-search="true"/);
     assert.match(html, /data-channel-tab="configuration"/);
     assert.match(html, /data-channel-tab="runtime"/);
     assert.match(html, /data-channel-tab="logs"/);
@@ -332,7 +382,7 @@ test("ChannelList respects explicit connectionToken param and renders clean empt
     assert.match(emptyHtml, /暂无渠道连接/);
     assert.match(emptyHtml, /新建渠道/);
     // Hide search/filter clutter when there are zero connections.
-    assert.doesNotMatch(emptyHtml, /data-channel-sidebar-controls="true"/);
+    assert.doesNotMatch(emptyHtml, /data-channel-sidebar-search="true"/);
   } finally {
     delete globalThis.__channelEnableWorkspaceColumns;
   }
@@ -372,8 +422,8 @@ test("ChannelList enforces read-only snapshot-only and restricted configuration-
   }
 });
 
-test("ChannelSidebar renders inline header when headerHosted is false and clear-filter CTA on no search matches", () => {
-  const inlineHtml = renderToStaticMarkup(
+test("ChannelSidebar renders inline header when headerHosted is false, collapsible search drawer, and active filter pill", () => {
+  const collapsedActiveHtml = renderToStaticMarkup(
     createElement(ChannelSidebar, {
       accounts: [],
       totalCount: 2,
@@ -383,6 +433,7 @@ test("ChannelSidebar renders inline header when headerHosted is false and clear-
       onQueryChange() {},
       stateFilter: "all",
       onStateFilterChange() {},
+      searchOpen: false,
       headerHosted: false,
       canCreate: true,
       onCreate() {},
@@ -393,9 +444,37 @@ test("ChannelSidebar renders inline header when headerHosted is false and clear-
       onCollapseList() {},
     }),
   );
-  assert.match(inlineHtml, /cxc-sidebar-header/);
-  assert.match(inlineHtml, /没有匹配的连接/);
-  assert.match(inlineHtml, /清除筛选/);
+  assert.match(collapsedActiveHtml, /cxc-sidebar-header/);
+  assert.match(collapsedActiveHtml, /data-icon="search"/);
+  assert.doesNotMatch(collapsedActiveHtml, /data-channel-sidebar-search="true"/);
+  assert.match(collapsedActiveHtml, /data-channel-active-filter="true"/);
+  assert.match(collapsedActiveHtml, /筛选: nonexistent/);
+  assert.match(collapsedActiveHtml, /没有匹配的连接/);
+  assert.match(collapsedActiveHtml, /清除筛选/);
+
+  const expandedSearchHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: sampleAccounts,
+      totalCount: 3,
+      selectedToken: "conn-feishu-1",
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "ready",
+      onStateFilterChange() {},
+      searchOpen: true,
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canOpenSettings: true,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+    }),
+  );
+  assert.doesNotMatch(expandedSearchHtml, /cxc-sidebar-header/);
+  assert.match(expandedSearchHtml, /data-channel-sidebar-search="true"/);
+  assert.match(expandedSearchHtml, /data-icon="host:filter"/);
+  assert.match(expandedSearchHtml, /已连接/);
 });
 
 test("ChannelDetailPane renders narrow back button, desktop expand button, and embedded child body without duplicate styles", () => {
@@ -442,9 +521,10 @@ test("ChannelDetailPane renders narrow back button, desktop expand button, and e
   assert.doesNotMatch(collapsedHtml, /<style>/);
 });
 
-test("settings page metadata declares contentInset none for edge-to-edge split layout", () => {
+test("settings page metadata declares contentInset none, search header action, and falls back when older Host rejects host:search", () => {
   const pages = new Map();
   const effects = [];
+  let rejectSearchIcon = false;
   const ctx = {
     i18n: { define() {} },
     notifications: {},
@@ -455,6 +535,9 @@ test("settings page metadata declares contentInset none for edge-to-edge split l
     },
     pages: {
       register(metadata) {
+        if (rejectSearchIcon && metadata.headerActions?.some(action => action.icon === "host:search")) {
+          throw new Error("uses unknown host icon token host:search");
+        }
         pages.set(metadata.id, metadata);
         return () => pages.delete(metadata.id);
       },
@@ -468,6 +551,15 @@ test("settings page metadata declares contentInset none for edge-to-edge split l
   try {
     apply(ctx);
     assert.equal(pages.get("settings").contentInset, "none");
+    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["search", "create", "policy"]);
+    assert.equal(pages.get("settings").headerActions[0].icon, "host:search");
+    assert.equal(pages.get("settings").headerActions[0].command.id, "toggle-search");
+    for (const dispose of effects.splice(0).reverse()) dispose();
+    pages.clear();
+
+    rejectSearchIcon = true;
+    apply(ctx);
+    assert.deepEqual(pages.get("settings").headerActions.map(action => action.id), ["create", "policy"]);
   } finally {
     for (const dispose of effects.reverse()) dispose();
   }

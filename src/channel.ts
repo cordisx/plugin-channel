@@ -37,6 +37,7 @@ import {
   type CordisXRouteDefinitionV2,
 } from "cordisx/contracts";
 import { defineReactPage } from "cordisx/react";
+import { createChannelHeaderBridge } from "./host-workspace.js";
 import { createChannelPage } from "./page.js";
 import { type ChannelCopyMessages, channelLocales, copy } from "./locales.js";
 import { availablePlatforms } from "./model.js";
@@ -188,6 +189,7 @@ function page(
   connectionControl = false,
   connectionReconnect = false,
   credentialCreate = false,
+  includeSearchAction = false,
 ): CordisXPageMetadataV4 {
   return {
     $schema: CORDISX_PAGE_SCHEMA_V4,
@@ -202,14 +204,15 @@ function page(
         contentInset: "none" as const,
         breadcrumbs: [],
         headerActions: [
-          ...(snapshotOnly ? [] : [{
-            id: "policy",
-            label: message(settingsAvailable ? "settings.title" : "policy.configure"),
-            ariaLabel: message(settingsAvailable ? "settings.title" : "policy.configure"),
-            icon: "host:settings" as const,
-            command: { id: "configure-policy" },
-            disabled: { value: !settingsAvailable && !canConfigurePolicy },
-          }]),
+          ...(includeSearchAction
+            ? [{
+              id: "search",
+              label: message("search.connections"),
+              ariaLabel: message("search.connections"),
+              icon: "host:search" as const,
+              command: { id: "toggle-search" },
+            }]
+            : []),
           ...(!snapshotOnly || credentialCreate
             ? [{
               id: "create",
@@ -220,6 +223,16 @@ function page(
               disabled: { value: !canCreate, ...(!canCreate ? { reason: message("create.unavailable") } : {}) },
             }]
             : []),
+          ...(snapshotOnly
+            ? []
+            : [{
+              id: "policy",
+              label: message(settingsAvailable ? "settings.title" : "policy.configure"),
+              ariaLabel: message(settingsAvailable ? "settings.title" : "policy.configure"),
+              icon: "host:settings" as const,
+              command: { id: "configure-policy" },
+              disabled: { value: !settingsAvailable && !canConfigurePolicy },
+            }]),
         ],
       }
       : {}),
@@ -446,9 +459,34 @@ export function apply(ctx: Context): void {
   };
   const summaryAvailable = managerContent.supportedSchemaVersions?.includes(6) ?? false;
   const conversations = new ChannelConversationCatalog();
-  ctx.effect(() => () => conversations.dispose(), "channel: conversation display lifetime");
+  const headerBridge = createChannelHeaderBridge(ctx.commands, message("search.connections"));
+  ctx.effect(() => () => {
+    conversations.dispose();
+    headerBridge.dispose();
+  }, "channel: conversation display lifetime");
   const mount = defineReactPage<Messages>(
-    createChannelPage(manager, ctx.notifications, conversations, summaryAvailable, snapshotOnly, configurationOnly),
+    createChannelPage(
+      manager,
+      ctx.notifications,
+      conversations,
+      summaryAvailable,
+      snapshotOnly,
+      configurationOnly,
+      headerBridge,
+      false,
+    ),
+  );
+  const mountWithHostSearch = defineReactPage<Messages>(
+    createChannelPage(
+      manager,
+      ctx.notifications,
+      conversations,
+      summaryAvailable,
+      snapshotOnly,
+      configurationOnly,
+      headerBridge,
+      true,
+    ),
   );
   for (const tuple of pages.filter(([id]) => id !== "settings")) {
     if (
@@ -485,7 +523,9 @@ export function apply(ctx: Context): void {
   }
   if (creationAvailable) {
     ctx.commands.register({ id: "open-create", title: message("route.create") }, async ({ signal }) => {
-      if (signal.aborted || creationPlatforms(manager.snapshot()).length === 0) {
+      if (signal.aborted) return;
+      if (headerBridge.tryOpenCreate()) return;
+      if (creationPlatforms(manager.snapshot()).length === 0) {
         return;
       }
       await ctx.routes.navigate({ id: "create" });
@@ -545,21 +585,35 @@ export function apply(ctx: Context): void {
       const canCreate = creationAvailable && creationPlatforms(snapshot).length > 0;
       if (listCanCreate !== canCreate) {
         void disposeListPage();
-        disposeListPage = ctx.pages.register<Messages>(
-          page(
-            pages[0],
-            canCreate,
-            typeof (manager as Partial<ChannelManagerV7>).mountConversationReplyPolicyForm === "function"
-              || typeof (manager as Partial<ChannelManagerV6>).configureConversationReplyPolicy === "function"
-              || typeof (manager as Partial<ChannelManagerV4>).configureConversationPolicy === "function",
-            settingsAvailable,
-            restricted,
-            false,
-            false,
-            credentialCreate,
-          ),
-          mount,
-        );
+        const canConfigurePolicy =
+          typeof (manager as Partial<ChannelManagerV7>).mountConversationReplyPolicyForm === "function"
+          || typeof (manager as Partial<ChannelManagerV6>).configureConversationReplyPolicy === "function"
+          || typeof (manager as Partial<ChannelManagerV4>).configureConversationPolicy === "function";
+        const registerSettingsPage = (includeSearch: boolean) =>
+          ctx.pages.register<Messages>(
+            page(
+              pages[0],
+              canCreate,
+              canConfigurePolicy,
+              settingsAvailable,
+              restricted,
+              false,
+              false,
+              credentialCreate,
+              includeSearch,
+            ),
+            includeSearch ? mountWithHostSearch : mount,
+          );
+        if (!restricted) {
+          try {
+            disposeListPage = registerSettingsPage(true);
+          } catch {
+            // Older Hosts reject `host:search`; fall back to standard header actions without it.
+            disposeListPage = registerSettingsPage(false);
+          }
+        } else {
+          disposeListPage = registerSettingsPage(false);
+        }
         listCanCreate = canCreate;
       }
       const declarations: (

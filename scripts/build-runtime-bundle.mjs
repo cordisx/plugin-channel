@@ -38,6 +38,11 @@ await build({
 const CORDISX_UI_VIRTUAL_ID = "\0cordisx-production-shared:cordisx/ui";
 const PUBLIC_HOST_UI_COMPAT_EXPORTS = [
   "WorkspaceColumns",
+  "IconButton",
+  "BrandIcon",
+  "NavTree",
+  "NavTreeGroup",
+  "NavTreeItem",
 ];
 
 const graph = cordisXPluginViteConfig({

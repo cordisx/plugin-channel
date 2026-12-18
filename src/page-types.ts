@@ -1,5 +1,6 @@
 import type { ChannelManagerV2 } from "@cordisx/protocol/channel-manager/v2";
 import type { CordisXReactPageProps, NotificationsV1 } from "cordisx/contracts";
+import type { ChannelHeaderBridge } from "./host-workspace.js";
 
 export interface ChannelPageProps extends CordisXReactPageProps {
   readonly conversations: import("./conversation-catalog.js").ChannelConversationCatalog;
@@ -10,4 +11,6 @@ export interface ChannelPageProps extends CordisXReactPageProps {
   readonly snapshotOnly?: boolean;
   readonly configurationOnly?: boolean;
   readonly embedded?: boolean;
+  readonly hasHostSearchAction?: boolean;
+  readonly headerBridge?: ChannelHeaderBridge;
 }

@@ -17,6 +17,7 @@ import {
   Text,
 } from "cordisx/ui";
 import { remoteConfigurationSchema } from "../forms.js";
+import { resolveIconButton } from "../host-workspace.js";
 import { copy, type CopyKey } from "../locales.js";
 import {
   formatDeviceGroupLabel,
@@ -73,6 +74,7 @@ export function RemoteChannelDetailPane({
   onMutated,
 }: RemoteChannelDetailPaneProps) {
   const { locale, snapshotOnly = false } = pageProps;
+  const HostIconButton = useMemo(() => resolveIconButton(), []);
   const panelId = useId();
   const tabRefs = useRef(new Map<RemoteDetailTab, HTMLButtonElement>());
   const [busy, setBusy] = useState(false);
@@ -147,30 +149,47 @@ export function RemoteChannelDetailPane({
   };
 
   const leadingNavButton = narrow
-    ? (
-      <button
-        type="button"
-        className="cxc-detail-icon-btn"
-        aria-label={copy(locale, "sidebar.back")}
-        title={copy(locale, "sidebar.back")}
-        onClick={onReturnToList}
-      >
-        <Icon name="host:back" className="cxc-toolbar-icon" />
-      </button>
-    )
+    ? HostIconButton
+      ? (
+        <HostIconButton
+          icon={<Icon name="host:back" className="cxc-toolbar-icon" />}
+          label={copy(locale, "sidebar.back")}
+          onClick={onReturnToList}
+        />
+      )
+      : (
+        <button
+          type="button"
+          className="cxc-detail-icon-btn"
+          aria-label={copy(locale, "sidebar.back")}
+          title={copy(locale, "sidebar.back")}
+          onClick={onReturnToList}
+        >
+          <Icon name="host:back" className="cxc-toolbar-icon" />
+        </button>
+      )
     : listCollapsed
-    ? (
-      <button
-        type="button"
-        className="cxc-detail-icon-btn"
-        aria-label={copy(locale, "sidebar.expand")}
-        title={copy(locale, "sidebar.expand")}
-        aria-expanded="false"
-        onClick={onExpandList}
-      >
-        <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
-      </button>
-    )
+    ? HostIconButton
+      ? (
+        <HostIconButton
+          icon={<Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />}
+          label={copy(locale, "sidebar.expand")}
+          aria-expanded="false"
+          onClick={onExpandList}
+        />
+      )
+      : (
+        <button
+          type="button"
+          className="cxc-detail-icon-btn"
+          aria-label={copy(locale, "sidebar.expand")}
+          title={copy(locale, "sidebar.expand")}
+          aria-expanded="false"
+          onClick={onExpandList}
+        >
+          <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
+        </button>
+      )
     : null;
 
   return (
