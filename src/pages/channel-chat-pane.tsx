@@ -17,6 +17,7 @@ import {
   type MeshChannelBindingItem,
   type MeshChannelConversationItem,
   type MeshChannelMessageItem,
+  resolveChannelChatTarget,
   sendChannelMessage,
 } from "../channel-chat-api.js";
 import { copy, type CopyKey } from "../locales.js";
@@ -33,6 +34,7 @@ export interface ChannelChatPaneProps {
   readonly node: MeshChannelNode;
   readonly selfNodeId?: string | undefined;
   readonly account: MeshChannelAccount;
+  readonly meshOverviewLoading?: boolean;
   readonly groupedByDevice: boolean;
   readonly narrow: boolean;
   readonly listCollapsed: boolean;
@@ -58,6 +60,7 @@ export function ChannelChatPane({
   node,
   selfNodeId,
   account,
+  meshOverviewLoading = false,
   groupedByDevice,
   narrow,
   listCollapsed,
@@ -74,7 +77,27 @@ export function ChannelChatPane({
   const localManager = manager as Partial<ChannelManagerV10>;
   const hasLocalFallback = node.isSelf && typeof localManager.conversationPage === "function";
   const botDisplayName = connectionDisplayName(account, locale);
-  const connectionKey = `${node.nodeId}::${account.connectionToken}`;
+  const needsMeshResolution = node.isSelf
+    && (node.nodeId === "local"
+      || (account.meshConnectionToken === undefined && account.connectionToken.startsWith("chm1_")));
+  const effectiveMeshOverviewLoading = needsMeshResolution && meshOverviewLoading;
+  const chatTarget = useMemo(
+    () => resolveChannelChatTarget(node, account, { meshOverviewLoading: effectiveMeshOverviewLoading }),
+    [
+      node.nodeId,
+      node.isSelf,
+      node.online,
+      account.connectionToken,
+      account.meshConnectionToken,
+      effectiveMeshOverviewLoading,
+    ],
+  );
+  const chatTargetKey = chatTarget.mode === "http"
+    ? `http::${chatTarget.nodeId}::${chatTarget.connectionToken}`
+    : chatTarget.mode === "local-fallback"
+    ? `local::${chatTarget.connectionToken}`
+    : chatTarget.mode;
+  const connectionKey = `${node.nodeId}::${account.connectionToken}::${chatTargetKey}`;
 
   const [conversations, setConversations] = useState<readonly MeshChannelConversationItem[]>(
     () => initialConversations ?? [],
@@ -120,9 +143,35 @@ export function ChannelChatPane({
   }, []);
 
   const canQueryNode = node.isSelf || node.online;
+  const awaitingMeshOverview = initialConversations === undefined && chatTarget.mode === "awaiting-mesh";
+  const canQueryConversations = chatTarget.mode === "http" || chatTarget.mode === "local-fallback";
+
+  const loadLocalConversations = useCallback(async (
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ): Promise<boolean> => {
+    if (!hasLocalFallback || typeof localManager.conversationPage !== "function") return false;
+    const localPage = await localManager.conversationPage({
+      connectionToken: account.connectionToken,
+      limit: 50,
+      ...(cursor === undefined ? {} : { afterCursor: cursor }),
+    }, signal);
+    if (signal.aborted) return true;
+    const mapped = localPage.conversations.map(mapLocalConversationItem);
+    setUsingLocalFallback(true);
+    setConversationsUnsupported(false);
+    setConversations(current =>
+      cursor
+        ? [...new Map([...current, ...mapped].map(item => [item.conversationId, item])).values()]
+        : mapped
+    );
+    setConversationsCursor(localPage.nextCursor);
+    setConversationsFailed(false);
+    return true;
+  }, [hasLocalFallback, localManager, account.connectionToken]);
 
   const loadConversations = useCallback(async (cursor?: string, silent = false) => {
-    if (!canQueryNode) return;
+    if (chatTarget.mode === "offline" || chatTarget.mode === "awaiting-mesh") return;
     if (silent && convInFlightRef.current) return;
     if (!silent) convRequestRef.current?.abort();
     const controller = new AbortController();
@@ -130,36 +179,31 @@ export function ChannelChatPane({
     convInFlightRef.current = true;
     if (!silent) setConversationsLoading(true);
     try {
-      const page = await fetchChannelConversations(node.nodeId, account.connectionToken, {
+      if (chatTarget.mode === "local-fallback") {
+        const loaded = await loadLocalConversations(cursor, controller.signal);
+        if (!controller.signal.aborted && !loaded) {
+          setConversationsUnsupported(true);
+          setConversations([]);
+          setConversationsCursor(undefined);
+          setConversationsFailed(false);
+        }
+        return;
+      }
+      const page = await fetchChannelConversations(chatTarget.nodeId, chatTarget.connectionToken, {
         limit: 30,
         ...(cursor === undefined ? {} : { cursor }),
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
       if (page.unsupported) {
-        if (hasLocalFallback && typeof localManager.conversationPage === "function") {
-          const localPage = await localManager.conversationPage({
-            connectionToken: account.connectionToken,
-            limit: 50,
-            ...(cursor === undefined ? {} : { afterCursor: cursor }),
-          }, controller.signal);
-          if (controller.signal.aborted) return;
-          const mapped = localPage.conversations.map(mapLocalConversationItem);
-          setUsingLocalFallback(true);
-          setConversationsUnsupported(false);
-          setConversations(current =>
-            cursor
-              ? [...new Map([...current, ...mapped].map(item => [item.conversationId, item])).values()]
-              : mapped
-          );
-          setConversationsCursor(localPage.nextCursor);
+        const loaded = await loadLocalConversations(cursor, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!loaded) {
+          setConversationsUnsupported(true);
+          setConversations([]);
+          setConversationsCursor(undefined);
           setConversationsFailed(false);
-          return;
         }
-        setConversationsUnsupported(true);
-        setConversations([]);
-        setConversationsCursor(undefined);
-        setConversationsFailed(false);
         return;
       }
       setUsingLocalFallback(false);
@@ -179,7 +223,7 @@ export function ChannelChatPane({
         if (!silent) setConversationsLoading(false);
       }
     }
-  }, [canQueryNode, node.nodeId, account.connectionToken, hasLocalFallback, localManager]);
+  }, [chatTarget, loadLocalConversations]);
 
   // Reset state cleanly when switching connections.
   useEffect(() => {
@@ -201,17 +245,17 @@ export function ChannelChatPane({
     if (initialConversations === undefined) {
       setConversations([]);
       setSelectedConversationId(undefined);
-      if (canQueryNode) void loadConversations();
+      if (canQueryConversations) void loadConversations();
     }
     return () => {
       convRequestRef.current?.abort();
       msgRequestRef.current?.abort();
       bindRequestRef.current?.abort();
     };
-  }, [connectionKey, canQueryNode, loadConversations]);
+  }, [connectionKey, canQueryConversations, loadConversations]);
 
   useAutoRevalidate(
-    canQueryNode && !conversationsUnsupported && initialConversations === undefined,
+    canQueryConversations && !conversationsUnsupported && initialConversations === undefined,
     () => void loadConversations(undefined, true),
     { intervalMs: DEFAULT_AUTO_REVALIDATE_INTERVAL_MS, revalidateOnMount: false },
   );
@@ -236,7 +280,7 @@ export function ChannelChatPane({
     conversation: MeshChannelConversationItem,
     options: { readonly cursor?: string; readonly silent?: boolean } = {},
   ) => {
-    if (!canQueryNode) return;
+    if (chatTarget.mode === "offline" || chatTarget.mode === "awaiting-mesh") return;
     if (options.silent && msgInFlightRef.current) return;
     if (!options.silent) msgRequestRef.current?.abort();
     const controller = new AbortController();
@@ -248,10 +292,10 @@ export function ChannelChatPane({
       else setMessagesLoading(true);
     }
     try {
-      if (!usingLocalFallback) {
+      if (!usingLocalFallback && chatTarget.mode === "http") {
         const page = await fetchChannelMessages(
-          node.nodeId,
-          account.connectionToken,
+          chatTarget.nodeId,
+          chatTarget.connectionToken,
           conversation.conversationId,
           {
             kind: conversation.kind,
@@ -299,18 +343,18 @@ export function ChannelChatPane({
         }
       }
     }
-  }, [canQueryNode, usingLocalFallback, node.nodeId, account.connectionToken, hasLocalFallback, localManager]);
+  }, [chatTarget, usingLocalFallback, hasLocalFallback, localManager]);
 
   const loadBindings = useCallback(async (conversation: MeshChannelConversationItem) => {
-    if (!canQueryNode) return;
+    if (chatTarget.mode === "offline" || chatTarget.mode === "awaiting-mesh") return;
     bindRequestRef.current?.abort();
     const controller = new AbortController();
     bindRequestRef.current = controller;
     try {
-      if (!usingLocalFallback) {
+      if (!usingLocalFallback && chatTarget.mode === "http") {
         const page = await fetchChannelBindings(
-          node.nodeId,
-          account.connectionToken,
+          chatTarget.nodeId,
+          chatTarget.connectionToken,
           conversation.conversationId,
           { kind: conversation.kind, signal: controller.signal },
         );
@@ -337,7 +381,7 @@ export function ChannelChatPane({
     } catch {
       if (!controller.signal.aborted) setBindings([]);
     }
-  }, [canQueryNode, usingLocalFallback, node.nodeId, account.connectionToken, hasLocalFallback, localManager]);
+  }, [chatTarget, usingLocalFallback, hasLocalFallback, localManager]);
 
   useEffect(() => {
     if (!activeConversation) {
@@ -362,7 +406,7 @@ export function ChannelChatPane({
   }, [activeConversation?.conversationId, connectionKey, loadMessages, loadBindings]);
 
   useAutoRevalidate(
-    Boolean(activeConversation && canQueryNode && !conversationsUnsupported && initialMessages === undefined),
+    Boolean(activeConversation && canQueryConversations && !conversationsUnsupported && initialMessages === undefined),
     () => {
       if (activeConversation) void loadMessages(activeConversation, { silent: true });
     },
@@ -374,7 +418,7 @@ export function ChannelChatPane({
     replyToMessageId?: string,
     replaceOptimisticId?: string,
   ): Promise<boolean> => {
-    if (!activeConversation) return false;
+    if (!activeConversation || chatTarget.mode !== "http") return false;
     const optimisticId = replaceOptimisticId ?? `optimistic-${++optimisticSeqRef.current}-${Date.now()}`;
     const nowIso = new Date().toISOString();
     const optimisticMessage: MeshChannelMessageItem = {
@@ -396,8 +440,8 @@ export function ChannelChatPane({
     setSending(true);
     try {
       const result = await sendChannelMessage(
-        node.nodeId,
-        account.connectionToken,
+        chatTarget.nodeId,
+        chatTarget.connectionToken,
         activeConversation.conversationId,
         {
           kind: activeConversation.kind,
@@ -443,8 +487,7 @@ export function ChannelChatPane({
   }, [
     activeConversation,
     botDisplayName,
-    node.nodeId,
-    account.connectionToken,
+    chatTarget,
     locale,
     loadMessages,
     loadConversations,
@@ -513,10 +556,12 @@ export function ChannelChatPane({
     ? "chat.composer.offline"
     : account.connectionState === "disabled" || account.connectionState === "stopped"
     ? "chat.composer.disabled"
-    : usingLocalFallback || sendUnsupported || conversationsUnsupported
+    : usingLocalFallback || chatTarget.mode === "local-fallback" || sendUnsupported || conversationsUnsupported
     ? "chat.composer.unsupported"
     : undefined;
-  const sendEnabled = sendDisabledReason === undefined && activeConversation !== undefined;
+  const sendEnabled = sendDisabledReason === undefined && activeConversation !== undefined
+    && chatTarget.mode === "http";
+  const isConversationsLoading = conversationsLoading || awaitingMeshOverview;
 
   const leadingNav = narrow || listCollapsed
     ? (
@@ -568,7 +613,7 @@ export function ChannelChatPane({
           />
         </div>
 
-        <div className="cxc-chat-conv-list" aria-busy={conversationsLoading}>
+        <div className="cxc-chat-conv-list" aria-busy={isConversationsLoading}>
           {!canQueryNode
             ? (
               <div className="cxc-chat-conv-empty">
@@ -597,7 +642,7 @@ export function ChannelChatPane({
                 <EmptyState
                   title={copy(
                     locale,
-                    conversationsLoading
+                    isConversationsLoading
                       ? "conversation.loading"
                       : conversationsFailed
                       ? "conversation.failed"
@@ -605,10 +650,10 @@ export function ChannelChatPane({
                       ? "chat.conversations.empty"
                       : "chat.conversations.no-match",
                   )}
-                  description={!conversationsLoading && !conversationsFailed && conversations.length === 0
+                  description={!isConversationsLoading && !conversationsFailed && conversations.length === 0
                     ? copy(locale, "chat.conversations.empty.description")
                     : undefined}
-                  action={conversationsFailed
+                  action={conversationsFailed && !isConversationsLoading
                     ? <Button onClick={() => void loadConversations()}>{copy(locale, "configuration.retry")}</Button>
                     : undefined}
                 />

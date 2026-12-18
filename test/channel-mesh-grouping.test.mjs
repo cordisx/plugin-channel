@@ -232,6 +232,89 @@ test("buildDeviceNodes merges authoritative local snapshot and orders local firs
   assert.equal(mesh.formatDeviceGroupLabel(nodes[1], "zh-CN"), "gear-dev");
 });
 
+test("buildDeviceNodes preserves server meshConnectionToken (chm_...) alongside local connectionToken (chm1_...) on self accounts", () => {
+  const localUnnamedFeishu = {
+    ...localAccount,
+    connectionToken: "chm1_ephemeral_unnamed",
+    adapterKind: "feishu",
+    displayName: undefined,
+    accountName: undefined,
+  };
+  const localNamedFeishu = {
+    ...localAccount,
+    connectionToken: "chm1_ephemeral_named",
+    adapterKind: "feishu",
+    displayName: "Ops Feishu Bot",
+    accountName: "Ops Bot",
+  };
+  const localAccountNameFeishu = {
+    ...localAccount,
+    connectionToken: "chm1_ephemeral_acct",
+    adapterKind: "feishu",
+    displayName: undefined,
+    accountName: "Release Bot",
+  };
+  const localSimulator = {
+    ...localAccount,
+    connectionToken: "chm1_ephemeral_sim",
+    adapterKind: "simulator",
+    displayName: "Local Sim",
+    accountName: undefined,
+  };
+  const localUnmatchedSlack = {
+    ...localAccount,
+    connectionToken: "chm1_ephemeral_unmatched",
+    adapterKind: "dingtalk",
+    displayName: "No Match",
+    accountName: undefined,
+  };
+
+  const overview = mesh.parseMeshChannelsOverview({
+    ok: true,
+    selfNodeId: "node-mac",
+    nodes: [
+      {
+        nodeId: "node-mac",
+        displayName: "MacBook",
+        isSelf: true,
+        online: true,
+        accounts: [
+          // Intentionally out-of-order relative to localAccounts to verify exact matches win before order fallback.
+          { ...localNamedFeishu, connectionToken: "chm_server_named" },
+          { ...localAccountNameFeishu, connectionToken: "chm_server_acct" },
+          { ...localUnnamedFeishu, connectionToken: "chm_server_unnamed" },
+          { ...localSimulator, connectionToken: "chm_server_sim" },
+        ],
+      },
+      { nodeId: "node-gear", displayName: "gear-dev", isSelf: false, online: true, accounts: [remoteAccount] },
+    ],
+  });
+
+  const nodes = mesh.buildDeviceNodes(
+    [localUnnamedFeishu, localNamedFeishu, localAccountNameFeishu, localSimulator, localUnmatchedSlack],
+    { revision: 12, availableOperations: ["target.connection.create.simulator"] },
+    overview,
+    "zh-CN",
+  );
+
+  const selfNode = nodes.find(node => node.isSelf);
+  assert.ok(selfNode);
+  assert.equal(selfNode.nodeId, "node-mac");
+  assert.deepEqual(
+    selfNode.accounts.map(account => ({
+      connectionToken: account.connectionToken,
+      meshConnectionToken: account.meshConnectionToken,
+    })),
+    [
+      { connectionToken: "chm1_ephemeral_unnamed", meshConnectionToken: "chm_server_unnamed" },
+      { connectionToken: "chm1_ephemeral_named", meshConnectionToken: "chm_server_named" },
+      { connectionToken: "chm1_ephemeral_acct", meshConnectionToken: "chm_server_acct" },
+      { connectionToken: "chm1_ephemeral_sim", meshConnectionToken: "chm_server_sim" },
+      { connectionToken: "chm1_ephemeral_unmatched", meshConnectionToken: undefined },
+    ],
+  );
+});
+
 test("parseMeshChannelsOverview preserves valid remote accountAvatar and strips invalid payloads", () => {
   const pngBuffer = readFileSync(new URL("../assets/platforms/feishu.png", import.meta.url));
   const validAvatar = {
