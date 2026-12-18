@@ -529,7 +529,7 @@ test("ChannelSidebar shows device filter tray row for >= 2 devices, auto-expands
   }
 });
 
-test("RemoteChannelDetailPane renders remote header, device pill, tabs, form, and offline notice when peer is offline", () => {
+test("RemoteChannelDetailPane renders icon-only header indicators, top-right Undo/Save actions, no manual refresh, and offline notice when peer is offline", () => {
   const onlineHtml = renderToStaticMarkup(
     createElement(RemoteChannelDetailPane, {
       pageProps: baseProps(),
@@ -546,14 +546,58 @@ test("RemoteChannelDetailPane renders remote header, device pill, tabs, form, an
   );
   assert.match(onlineHtml, /data-channel-detail-remote="true"/);
   assert.match(onlineHtml, /data-channel-detail-node="node-gear"/);
-  assert.match(onlineHtml, /gear-dev/);
   assert.match(onlineHtml, /Gear Feishu Bot/);
   assert.match(onlineHtml, /data-channel-tab="configuration"/);
   assert.match(onlineHtml, /data-channel-tab="runtime"/);
   assert.match(onlineHtml, /data-channel-tab="logs"/);
-  assert.match(onlineHtml, /data-channel-action="connection\.disable"/);
   assert.match(onlineHtml, /data-schema-form="node-gear:conn-shared-id"/);
   assert.doesNotMatch(onlineHtml, /cxc-remote-offline-note/);
+
+  const headerMatch = onlineHtml.match(/<header class="cxc-detail-header">[\s\S]*?<\/header>/);
+  const bodyMatch = onlineHtml.match(/<div[^>]*class="cxc-detail-body"[\s\S]*$/);
+  assert.ok(headerMatch && bodyMatch);
+  const header = headerMatch[0];
+  const body = bodyMatch[0];
+
+  // Icon-only status + remote device indicators with accessible tooltips, zero text pills.
+  assert.match(header, /data-channel-status-indicator="true"/);
+  assert.match(header, /title="飞书 · 已连接"/);
+  assert.match(header, /data-channel-device-indicator="true"/);
+  assert.match(header, /data-device-kind="remote"/);
+  assert.match(header, /data-icon="host:cluster"/);
+  assert.match(header, /title="远端节点: gear-dev"/);
+  assert.match(header, /aria-label="远端节点: gear-dev"/);
+  assert.doesNotMatch(header, /cxc-detail-device-pill/);
+  assert.doesNotMatch(header, /cxc-detail-platform/);
+  assert.doesNotMatch(header, /data-badge-tone=/);
+
+  // Top-right actions include Disable + Undo/Save; no bottom form footer and no manual refresh.
+  assert.match(header, /data-channel-action="connection\.disable"/);
+  assert.match(header, /data-channel-form-action="reset"/);
+  assert.match(header, /撤销修改/);
+  assert.match(header, /data-channel-form-action="save"/);
+  assert.match(header, /保存/);
+  assert.doesNotMatch(onlineHtml, /data-icon="host:refresh"/);
+  assert.doesNotMatch(onlineHtml, /data-icon="refresh"/);
+  assert.doesNotMatch(body, /cxc-channel-actions/);
+
+  // Remote logs tab also has zero manual refresh buttons.
+  const logsHtml = renderToStaticMarkup(
+    createElement(RemoteChannelDetailPane, {
+      pageProps: baseProps(),
+      node: multiNodes[1],
+      account: remoteAccount,
+      activeTab: "logs",
+      onSelectTab() {},
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onMutated() {},
+    }),
+  );
+  assert.doesNotMatch(logsHtml, /data-icon="refresh"/);
+  assert.doesNotMatch(logsHtml, /data-icon="host:refresh"/);
 
   const offlineHtml = renderToStaticMarkup(
     createElement(RemoteChannelDetailPane, {
@@ -570,7 +614,9 @@ test("RemoteChannelDetailPane renders remote header, device pill, tabs, form, an
     }),
   );
   assert.match(offlineHtml, /cxc-remote-offline-note/);
+  assert.match(offlineHtml, /title="远端节点: gear-dev · 离线"/);
   assert.doesNotMatch(offlineHtml, /data-channel-action=/);
+  assert.doesNotMatch(offlineHtml, /data-channel-form-action=/);
   assert.match(offlineHtml, /data-field-list="true"/);
 });
 

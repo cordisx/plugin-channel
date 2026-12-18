@@ -1,13 +1,11 @@
-import type { ChannelManagerV7 } from "@cordisx/protocol/channel-manager/v7";
-import type { ChannelManagerV8 } from "@cordisx/protocol/channel-manager/v8";
-import { ChannelConnectionConfigurationForm } from "./connection-form.js";
-import { ChannelCredential } from "./credential.js";
 import type { ChannelManagerAccountV3, ChannelManagerSnapshotV3 } from "@cordisx/protocol/channel-manager/v2";
 import type { ChannelManagerConnectionConfigurationV1, ChannelManagerV4 } from "@cordisx/protocol/channel-manager/v4";
+import type { ChannelManagerV7 } from "@cordisx/protocol/channel-manager/v7";
+import type { ChannelManagerV8 } from "@cordisx/protocol/channel-manager/v8";
 import { useEffect, useMemo, useRef, useState } from "cordisx/react";
 import { Button, EmptyState, SchemaForm, Stack, StatusBadge, Text } from "cordisx/ui";
-import { copy } from "../locales.js";
 import { configurationSchema } from "../forms.js";
+import { copy } from "../locales.js";
 import {
   accountByToken,
   operationFence,
@@ -18,9 +16,11 @@ import {
   useChannelModel,
 } from "../model.js";
 import { notifyResult } from "../notifications.js";
-import { platformLabel, stateTone } from "../presentation.js";
 import type { ChannelPageProps } from "../page-types.js";
+import { platformLabel, stateTone } from "../presentation.js";
 import { ChannelShell } from "../shell.js";
+import { ChannelConnectionConfigurationForm } from "./connection-form.js";
+import { ChannelCredential } from "./credential.js";
 
 export function ChannelConfiguration(props: ChannelPageProps) {
   const { snapshot } = useChannelModel(props.manager);
@@ -69,11 +69,15 @@ function ConnectionConfiguration(
     configuration !== undefined,
   ]);
   const [draft, setDraft] = useState<Record<string, unknown>>({ displayName: account.displayName ?? "" });
-  const [valid, setValid] = useState(false);
+  const [resetVersion, setResetVersion] = useState(0);
+  const [valid, setValid] = useState(true);
   const [busy, setBusy] = useState(false);
   const lastName = useRef(account.displayName ?? "");
   const lastGroupMode = useRef<string | undefined>(undefined);
   const operationLifetime = useRef(new AbortController());
+  const onFormActionsChangeRef = useRef(props.onFormActionsChange);
+  onFormActionsChangeRef.current = props.onFormActionsChange;
+
   const name = typeof draft.displayName === "string" ? draft.displayName.trim() : "";
   const groupMode = configuration?.selectors.includes("group")
     ? "all"
@@ -83,6 +87,8 @@ function ConnectionConfiguration(
   const dirty = name !== (account.displayName ?? "").trim()
     || configuration !== undefined && draft.groupMode !== groupMode;
   const writable = account.availableOperations.includes("connection.update");
+  const canSave = !busy && valid && dirty && writable && name !== "";
+  const canReset = !busy && dirty;
 
   useEffect(() => {
     const lifetime = new AbortController();
@@ -118,6 +124,16 @@ function ConnectionConfiguration(
     setDraft(current => current.displayName === previous ? { ...current, displayName: next } : current);
     lastName.current = next;
   }, [account.displayName]);
+
+  const resetDraft = () => {
+    if (busy || !dirty) return;
+    setDraft({
+      displayName: account.displayName ?? "",
+      ...(configuration === undefined ? {} : { groupMode }),
+    });
+    setValid(true);
+    setResetVersion(value => value + 1);
+  };
 
   const run = async (
     operation: "connection.update" | "connection.enable" | "connection.disable" | "connection.reconnect",
@@ -157,6 +173,31 @@ function ConnectionConfiguration(
     }
   };
 
+  const resetRef = useRef(resetDraft);
+  resetRef.current = resetDraft;
+  const saveRef = useRef(() => void run("connection.update"));
+  saveRef.current = () => void run("connection.update");
+
+  useEffect(() => {
+    const report = onFormActionsChangeRef.current;
+    if (!report) return;
+    if (!writable) {
+      report(undefined);
+      return;
+    }
+    report({
+      canReset,
+      canSave,
+      busy,
+      onReset: () => resetRef.current(),
+      onSave: () => saveRef.current(),
+    });
+  }, [writable, canReset, canSave, busy]);
+
+  useEffect(() => () => {
+    onFormActionsChangeRef.current?.(undefined);
+  }, []);
+
   const replaceCredential = async () => {
     if (busy || !account.availableOperations.includes("target.credential.capture.rotate")) return;
     setBusy(true);
@@ -171,6 +212,8 @@ function ConnectionConfiguration(
       if (!operationLifetime.current.signal.aborted) setBusy(false);
     }
   };
+
+  const headerOwnedActions = props.onFormActionsChange !== undefined;
 
   return (
     <ChannelShell status={account.implementationStatus} embedded={props.embedded}>
@@ -208,7 +251,7 @@ function ConnectionConfiguration(
           }}
         >
           <SchemaForm
-            identity={account.connectionToken}
+            identity={resetVersion === 0 ? account.connectionToken : `${account.connectionToken}:${resetVersion}`}
             schema={schema}
             value={draft}
             locale={props.locale}
@@ -219,11 +262,18 @@ function ConnectionConfiguration(
             }}
             onValidationChange={next => setValid(next.valid)}
           />
-          <div className="cxc-channel-actions">
-            <Button variant="primary" type="submit" disabled={busy || !valid || !dirty || !writable || name === ""}>
-              {copy(props.locale, "configuration.save")}
-            </Button>
-          </div>
+          {headerOwnedActions
+            ? null
+            : (
+              <div className="cxc-channel-actions">
+                <Button variant="secondary" type="button" disabled={!canReset} onClick={resetDraft}>
+                  {copy(props.locale, "configuration.reset")}
+                </Button>
+                <Button variant="primary" type="submit" disabled={!canSave}>
+                  {copy(props.locale, "configuration.save")}
+                </Button>
+              </div>
+            )}
         </form>
       </Stack>
     </ChannelShell>

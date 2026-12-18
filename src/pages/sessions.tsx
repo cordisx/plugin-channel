@@ -116,17 +116,6 @@ function ConversationList(props: ChannelPageProps & { readonly manager: ChannelM
               aria-label={copy(props.locale, "search.conversations")}
             />
           }
-          actions={
-            <Button
-              presentation="icon"
-              disabled={loading}
-              aria-label={copy(props.locale, "conversation.refresh")}
-              title={copy(props.locale, "conversation.refresh")}
-              onClick={() => void load()}
-            >
-              <Icon name="refresh" />
-            </Button>
-          }
         />
         <div className="cxc-channel-results" aria-busy={loading}>
           {filtered.map(item => (
@@ -193,6 +182,9 @@ function ConversationList(props: ChannelPageProps & { readonly manager: ChannelM
                     ? "conversations.empty"
                     : "conversations.no-match",
                 )}
+                action={failed
+                  ? <Button onClick={() => void load()}>{copy(props.locale, "configuration.retry")}</Button>
+                  : undefined}
               />
             )
             : null}

@@ -6,6 +6,7 @@ import type {
 } from "@cordisx/protocol/channel-manager/v2";
 import type { ChannelManagerAccountV4, ChannelManagerSnapshotV4 } from "@cordisx/protocol/channel-manager/v3";
 import { useCallback, useEffect, useRef, useState } from "cordisx/react";
+import { DEFAULT_AUTO_REVALIDATE_INTERVAL_MS, useAutoRevalidate } from "./auto-revalidate.js";
 import { copy } from "./locales.js";
 import type { ChannelPlatform } from "./forms.js";
 
@@ -395,8 +396,14 @@ export async function queryRemoteChannelLogs(
   };
 }
 
-/** SWR-style Mesh device overview hook: revalidates on mount, window focus, visibility change, and post-mutation. */
-export function useMeshChannelOverview(enabled: boolean): {
+/**
+ * SWR-style Mesh device overview hook: revalidates on mount, window focus,
+ * visibility change, post-mutation, and a gentle background interval while visible.
+ */
+export function useMeshChannelOverview(
+  enabled: boolean,
+  intervalMs: number = DEFAULT_AUTO_REVALIDATE_INTERVAL_MS,
+): {
   readonly overview: MeshChannelsOverview | undefined;
   readonly refresh: () => void;
 } {
@@ -414,24 +421,9 @@ export function useMeshChannelOverview(enabled: boolean): {
     });
   }, [enabled]);
 
-  useEffect(() => {
-    if (!enabled) return;
-    load();
-    if (typeof window === "undefined" || typeof document === "undefined") {
-      return () => requestRef.current?.abort();
-    }
-    const onFocus = () => load();
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") load();
-    };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      requestRef.current?.abort();
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [enabled, load]);
+  useAutoRevalidate(enabled, load, { intervalMs, revalidateOnMount: true });
+
+  useEffect(() => () => requestRef.current?.abort(), []);
 
   return { overview, refresh: load };
 }

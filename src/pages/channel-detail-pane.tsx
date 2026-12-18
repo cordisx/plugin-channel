@@ -1,16 +1,22 @@
 import type { ChannelManagerSnapshotV3 } from "@cordisx/protocol/channel-manager/v2";
 import type { ChannelManagerAccountV4, ChannelManagerSnapshotV4 } from "@cordisx/protocol/channel-manager/v3";
-import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "cordisx/react";
-import { Button, Icon, type IconName, IdentityVisual, StatusBadge } from "cordisx/ui";
-import { resolveIconButton } from "../host-workspace.js";
+import type { ChannelManagerV8 } from "@cordisx/protocol/channel-manager/v8";
+import { type KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from "cordisx/react";
+import { Button, Icon, type IconName } from "cordisx/ui";
+import type { DetailFormActions } from "../connection-form-actions.js";
 import { copy, type CopyKey } from "../locales.js";
-import { operationFence, stateLabel } from "../model.js";
+import type { MeshChannelNode } from "../mesh-channels.js";
+import { operationFence } from "../model.js";
 import { notifyResult } from "../notifications.js";
 import type { ChannelPageProps } from "../page-types.js";
-import { channelPlatformIcon } from "../platform-icons.js";
-import { platformLabel, stateTone } from "../presentation.js";
 import { type ChannelDetailTab, connectionDisplayName, connectionToggleOperation } from "../workspace-model.js";
 import { ChannelConfiguration } from "./configuration.js";
+import {
+  DetailAccountAvatar,
+  DetailDeviceIndicator,
+  DetailHeaderActions,
+  DetailLeadingNavButton,
+} from "./detail-header.js";
 import { ChannelLogs } from "./logs.js";
 import { ChannelRuntime } from "./runtime.js";
 import { ChannelSessions } from "./sessions.js";
@@ -21,6 +27,16 @@ const TAB_META: Readonly<Record<ChannelDetailTab, { readonly label: CopyKey; rea
   logs: { label: "tab.logs", icon: "host:history" },
   sessions: { label: "tab.sessions", icon: "host:layers" },
 };
+
+const IDLE_FORM_ACTIONS: DetailFormActions = {
+  canReset: false,
+  canSave: false,
+  busy: false,
+  onReset: () => {},
+  onSave: () => {},
+};
+
+type FormActionsState = "pending" | "unavailable" | DetailFormActions;
 
 export interface ChannelDetailPaneProps {
   readonly pageProps: ChannelPageProps;
@@ -36,8 +52,8 @@ export interface ChannelDetailPaneProps {
   readonly canCreate: boolean;
   readonly onCreate?: () => void;
   readonly allowConnectionControl: boolean;
-  readonly allowConnectionReconnect: boolean;
-  readonly deviceLabel?: string | undefined;
+  readonly allowConnectionReconnect?: boolean;
+  readonly deviceNode?: Pick<MeshChannelNode, "isSelf" | "displayName" | "online"> | undefined;
 }
 
 export function ChannelDetailPane({
@@ -54,14 +70,17 @@ export function ChannelDetailPane({
   canCreate,
   onCreate,
   allowConnectionControl,
-  allowConnectionReconnect,
-  deviceLabel,
+  deviceNode,
 }: ChannelDetailPaneProps) {
   const { locale, manager } = pageProps;
-  const HostIconButton = useMemo(() => resolveIconButton(), []);
   const panelId = useId();
   const tabRefs = useRef(new Map<ChannelDetailTab, HTMLButtonElement>());
   const [busy, setBusy] = useState(false);
+  const scopeKey = account ? `${account.connectionToken}:${activeTab}` : "";
+  const [scopedFormActions, setScopedFormActions] = useState<{
+    readonly scope: string;
+    readonly state: FormActionsState;
+  }>({ scope: scopeKey, state: "pending" });
   const lifetime = useRef(new AbortController());
 
   useEffect(() => {
@@ -70,7 +89,18 @@ export function ChannelDetailPane({
     return () => controller.abort();
   }, []);
 
-  const runAction = async (operation: "connection.enable" | "connection.disable" | "connection.reconnect") => {
+  const handleFormActionsChange = useCallback((next: DetailFormActions | undefined) => {
+    setScopedFormActions(current => {
+      if (next === undefined && current.scope !== scopeKey) return current;
+      return { scope: scopeKey, state: next ?? "unavailable" };
+    });
+  }, [scopeKey]);
+
+  const formActionsState: FormActionsState = scopedFormActions.scope === scopeKey
+    ? scopedFormActions.state
+    : "pending";
+
+  const runAction = async (operation: "connection.enable" | "connection.disable") => {
     if (!account || busy || !account.availableOperations.includes(operation)) return;
     setBusy(true);
     try {
@@ -108,57 +138,25 @@ export function ChannelDetailPane({
     onSelectTab(tab);
   };
 
-  const leadingNavButton = narrow
-    ? HostIconButton
-      ? (
-        <HostIconButton
-          icon={<Icon name="host:back" className="cxc-toolbar-icon" />}
-          label={copy(locale, "sidebar.back")}
-          onClick={onReturnToList}
-        />
-      )
-      : (
-        <button
-          type="button"
-          className="cxc-detail-icon-btn"
-          aria-label={copy(locale, "sidebar.back")}
-          title={copy(locale, "sidebar.back")}
-          onClick={onReturnToList}
-        >
-          <Icon name="host:back" className="cxc-toolbar-icon" />
-        </button>
-      )
-    : listCollapsed
-    ? HostIconButton
-      ? (
-        <HostIconButton
-          icon={<Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />}
-          label={copy(locale, "sidebar.expand")}
-          aria-expanded="false"
-          onClick={onExpandList}
-        />
-      )
-      : (
-        <button
-          type="button"
-          className="cxc-detail-icon-btn"
-          aria-label={copy(locale, "sidebar.expand")}
-          title={copy(locale, "sidebar.expand")}
-          aria-expanded="false"
-          onClick={onExpandList}
-        >
-          <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
-        </button>
-      )
+  const leadingNav = narrow || listCollapsed
+    ? (
+      <DetailLeadingNavButton
+        locale={locale}
+        narrow={narrow}
+        listCollapsed={listCollapsed}
+        onReturnToList={onReturnToList}
+        onExpandList={onExpandList}
+      />
+    )
     : null;
 
   if (account === undefined) {
     return (
       <main className="cxc-detail-main" aria-label={copy(locale, "accounts")} data-channel-detail-pane="empty">
-        {leadingNavButton
+        {leadingNav
           ? (
             <header className="cxc-detail-header">
-              <div className="cxc-detail-header-leading">{leadingNavButton}</div>
+              <div className="cxc-detail-header-leading">{leadingNav}</div>
             </header>
           )
           : null}
@@ -185,12 +183,18 @@ export function ChannelDetailPane({
   const title = connectionDisplayName(account, locale);
   const toggleOp = connectionToggleOperation(account);
   const canToggle = allowConnectionControl && account.availableOperations.includes(toggleOp);
-  const canReconnect = allowConnectionReconnect && account.availableOperations.includes("connection.reconnect");
-  const showConfigBadge = account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING"
-    || account.configurationState !== "ready";
-  const configBadgeKey: CopyKey = account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING"
-    ? "configuration.tenant-pending"
-    : `configuration.${account.configurationState}`;
+  const hasHostedForm = typeof (manager as Partial<ChannelManagerV8>).mountConnectionConfigurationForm === "function";
+  const canEditConfig = activeTab === "configuration"
+    && !(pageProps.snapshotOnly ?? false)
+    && (hasHostedForm
+      || (!(pageProps.configurationOnly ?? false) && account.availableOperations.includes("connection.update")));
+  const headerFormActions = !canEditConfig
+    ? undefined
+    : formActionsState === "unavailable"
+    ? undefined
+    : formActionsState === "pending"
+    ? IDLE_FORM_ACTIONS
+    : formActionsState;
   const fillTab = activeTab === "logs" || activeTab === "sessions";
 
   const detailPageProps: ChannelPageProps = {
@@ -198,6 +202,7 @@ export function ChannelDetailPane({
     params: { ...pageProps.params, connectionToken: account.connectionToken },
     summaryAvailable: false,
     embedded: true,
+    ...(activeTab === "configuration" ? { onFormActionsChange: handleFormActionsChange } : {}),
   };
 
   return (
@@ -209,66 +214,22 @@ export function ChannelDetailPane({
     >
       <header className="cxc-detail-header">
         <div className="cxc-detail-header-leading">
-          {leadingNavButton}
-          <IdentityVisual
-            size={32}
-            icon={channelPlatformIcon(account.adapterKind)}
-            {...(account.accountAvatar === undefined ? {} : { avatar: account.accountAvatar })}
-          />
+          {leadingNav}
+          <DetailAccountAvatar account={account} locale={locale} />
           <div className="cxc-detail-header-identity">
             <h2 className="cxc-detail-title">{title}</h2>
-            <div className="cxc-detail-meta">
-              {deviceLabel
-                ? (
-                  <span className="cxc-detail-device-pill" data-online="true">
-                    <span className="cxc-device-dot" data-online="true" aria-hidden="true" />
-                    <span>{deviceLabel}</span>
-                  </span>
-                )
-                : null}
-              <span className="cxc-detail-platform">{platformLabel(locale, account.adapterKind)}</span>
-              <StatusBadge tone={stateTone(account.connectionState)}>
-                {stateLabel(locale, account.connectionState)}
-              </StatusBadge>
-              {showConfigBadge
-                ? <StatusBadge tone="warning">{copy(locale, configBadgeKey)}</StatusBadge>
-                : null}
-            </div>
+            {deviceNode ? <DetailDeviceIndicator node={deviceNode} locale={locale} /> : null}
           </div>
         </div>
 
-        {canToggle || canReconnect
-          ? (
-            <div className="cxc-detail-header-actions">
-              {canToggle
-                ? (
-                  <Button
-                    variant="secondary"
-                    disabled={busy}
-                    data-channel-action={toggleOp}
-                    onClick={() => void runAction(toggleOp)}
-                  >
-                    {copy(locale, toggleOp)}
-                  </Button>
-                )
-                : null}
-              {canReconnect
-                ? (
-                  <Button
-                    presentation="icon"
-                    disabled={busy}
-                    aria-label={copy(locale, "connection.reconnect")}
-                    title={copy(locale, "connection.reconnect")}
-                    data-channel-action="connection.reconnect"
-                    onClick={() => void runAction("connection.reconnect")}
-                  >
-                    <Icon name="host:refresh" />
-                  </Button>
-                )
-                : null}
-            </div>
-          )
-          : null}
+        <DetailHeaderActions
+          locale={locale}
+          canToggle={canToggle}
+          toggleOp={toggleOp}
+          toggleBusy={busy}
+          onToggle={() => void runAction(toggleOp)}
+          formActions={headerFormActions}
+        />
       </header>
 
       {availableTabs.length > 1

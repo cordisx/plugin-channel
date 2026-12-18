@@ -1,5 +1,14 @@
 import type { ChannelManagerLogEntryV2 } from "@cordisx/protocol/channel-manager/v2";
-import { type FormEvent, type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "cordisx/react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "cordisx/react";
 import {
   Button,
   Card,
@@ -9,15 +18,15 @@ import {
   FilterToolbar,
   Icon,
   type IconName,
-  IdentityVisual,
   SchemaForm,
   SearchField,
   Stack,
   StatusBadge,
   Text,
 } from "cordisx/ui";
+import { useAutoRevalidate } from "../auto-revalidate.js";
+import type { DetailFormActions } from "../connection-form-actions.js";
 import { remoteConfigurationSchema } from "../forms.js";
-import { resolveIconButton } from "../host-workspace.js";
 import { copy, type CopyKey } from "../locales.js";
 import {
   formatDeviceGroupLabel,
@@ -30,9 +39,14 @@ import {
 import { receiveSelectors, stateLabel } from "../model.js";
 import { notifyResult } from "../notifications.js";
 import type { ChannelPageProps } from "../page-types.js";
-import { channelPlatformIcon } from "../platform-icons.js";
-import { configurationLabel, logEventLabel, platformLabel, searchText, stateTone } from "../presentation.js";
+import { configurationLabel, logEventLabel, searchText, stateTone } from "../presentation.js";
 import { type ChannelDetailTab, connectionDisplayName, connectionToggleOperation } from "../workspace-model.js";
+import {
+  DetailAccountAvatar,
+  DetailDeviceIndicator,
+  DetailHeaderActions,
+  DetailLeadingNavButton,
+} from "./detail-header.js";
 
 type RemoteDetailTab = Exclude<ChannelDetailTab, "sessions">;
 
@@ -42,10 +56,32 @@ const REMOTE_TAB_META: Readonly<Record<RemoteDetailTab, { readonly label: CopyKe
   logs: { label: "tab.logs", icon: "host:history" },
 };
 
+const IDLE_FORM_ACTIONS: DetailFormActions = {
+  canReset: false,
+  canSave: false,
+  busy: false,
+  onReset: () => {},
+  onSave: () => {},
+};
+
 function groupModeFromSelectors(selectors: MeshChannelAccount["selectors"]): "all" | "mentions" | "none" {
   if (selectors?.includes("group")) return "all";
   if (selectors?.includes("mentions")) return "mentions";
   return "none";
+}
+
+function initialRemoteDraft(account: MeshChannelAccount, credentialed: boolean): Record<string, unknown> {
+  return {
+    displayName: account.displayName ?? "",
+    groupMode: groupModeFromSelectors(account.selectors),
+    ...(credentialed
+      ? {
+        appId: account.appId ?? "",
+        appSecret: "",
+        tenantId: account.tenantId ?? "",
+      }
+      : {}),
+  };
 }
 
 export interface RemoteChannelDetailPaneProps {
@@ -74,7 +110,6 @@ export function RemoteChannelDetailPane({
   onMutated,
 }: RemoteChannelDetailPaneProps) {
   const { locale, snapshotOnly = false } = pageProps;
-  const HostIconButton = useMemo(() => resolveIconButton(), []);
   const panelId = useId();
   const tabRefs = useRef(new Map<RemoteDetailTab, HTMLButtonElement>());
   const [busy, setBusy] = useState(false);
@@ -93,24 +128,33 @@ export function RemoteChannelDetailPane({
     ? (activeTab as RemoteDetailTab)
     : availableTabs[0]!;
 
+  const scopeKey = `${node.nodeId}:${account.connectionToken}:${effectiveTab}`;
+  const [scopedFormActions, setScopedFormActions] = useState<{
+    readonly scope: string;
+    readonly actions: DetailFormActions | undefined;
+  }>({ scope: scopeKey, actions: undefined });
+
+  const handleFormActionsChange = useCallback((next: DetailFormActions | undefined) => {
+    setScopedFormActions(current => {
+      if (next === undefined && current.scope !== scopeKey) return current;
+      return { scope: scopeKey, actions: next };
+    });
+  }, [scopeKey]);
+
+  const formActions = scopedFormActions.scope === scopeKey ? scopedFormActions.actions : undefined;
+
   const title = connectionDisplayName(account, locale);
-  const deviceLabel = formatDeviceGroupLabel(node, locale);
   const toggleOp = connectionToggleOperation(account);
   const canMutate = !snapshotOnly && node.online && node.remoteWritable !== false;
   const canToggle = canMutate && (
     account.availableOperations.length === 0 || account.availableOperations.includes(toggleOp)
   );
-  const canReconnect = canMutate && (
-    account.availableOperations.length === 0 || account.availableOperations.includes("connection.reconnect")
-  );
-  const showConfigBadge = account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING"
-    || account.configurationState !== "ready";
-  const configBadgeKey: CopyKey = account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING"
-    ? "configuration.tenant-pending"
-    : `configuration.${account.configurationState}`;
+  const headerFormActions = effectiveTab === "configuration" && canMutate
+    ? (formActions ?? IDLE_FORM_ACTIONS)
+    : undefined;
   const fillTab = effectiveTab === "logs";
 
-  const runAction = async (operation: "connection.enable" | "connection.disable" | "connection.reconnect") => {
+  const runAction = async (operation: "connection.enable" | "connection.disable") => {
     if (busy || !canMutate) return;
     setBusy(true);
     try {
@@ -148,48 +192,16 @@ export function RemoteChannelDetailPane({
     onSelectTab(tab);
   };
 
-  const leadingNavButton = narrow
-    ? HostIconButton
-      ? (
-        <HostIconButton
-          icon={<Icon name="host:back" className="cxc-toolbar-icon" />}
-          label={copy(locale, "sidebar.back")}
-          onClick={onReturnToList}
-        />
-      )
-      : (
-        <button
-          type="button"
-          className="cxc-detail-icon-btn"
-          aria-label={copy(locale, "sidebar.back")}
-          title={copy(locale, "sidebar.back")}
-          onClick={onReturnToList}
-        >
-          <Icon name="host:back" className="cxc-toolbar-icon" />
-        </button>
-      )
-    : listCollapsed
-    ? HostIconButton
-      ? (
-        <HostIconButton
-          icon={<Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />}
-          label={copy(locale, "sidebar.expand")}
-          aria-expanded="false"
-          onClick={onExpandList}
-        />
-      )
-      : (
-        <button
-          type="button"
-          className="cxc-detail-icon-btn"
-          aria-label={copy(locale, "sidebar.expand")}
-          title={copy(locale, "sidebar.expand")}
-          aria-expanded="false"
-          onClick={onExpandList}
-        >
-          <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
-        </button>
-      )
+  const leadingNav = narrow || listCollapsed
+    ? (
+      <DetailLeadingNavButton
+        locale={locale}
+        narrow={narrow}
+        listCollapsed={listCollapsed}
+        onReturnToList={onReturnToList}
+        onExpandList={onExpandList}
+      />
+    )
     : null;
 
   return (
@@ -203,62 +215,22 @@ export function RemoteChannelDetailPane({
     >
       <header className="cxc-detail-header">
         <div className="cxc-detail-header-leading">
-          {leadingNavButton}
-          <IdentityVisual
-            size={32}
-            icon={channelPlatformIcon(account.adapterKind)}
-            {...(account.accountAvatar === undefined ? {} : { avatar: account.accountAvatar })}
-          />
+          {leadingNav}
+          <DetailAccountAvatar account={account} locale={locale} />
           <div className="cxc-detail-header-identity">
             <h2 className="cxc-detail-title">{title}</h2>
-            <div className="cxc-detail-meta">
-              <span className="cxc-detail-device-pill" data-online={node.online ? "true" : "false"}>
-                <span className="cxc-device-dot" data-online={node.online ? "true" : "false"} aria-hidden="true" />
-                <span>{deviceLabel}</span>
-              </span>
-              <span className="cxc-detail-platform">{platformLabel(locale, account.adapterKind)}</span>
-              <StatusBadge tone={stateTone(account.connectionState)}>
-                {stateLabel(locale, account.connectionState)}
-              </StatusBadge>
-              {showConfigBadge
-                ? <StatusBadge tone="warning">{copy(locale, configBadgeKey)}</StatusBadge>
-                : null}
-            </div>
+            <DetailDeviceIndicator node={node} locale={locale} />
           </div>
         </div>
 
-        {canToggle || canReconnect
-          ? (
-            <div className="cxc-detail-header-actions">
-              {canToggle
-                ? (
-                  <Button
-                    variant="secondary"
-                    disabled={busy}
-                    data-channel-action={toggleOp}
-                    onClick={() => void runAction(toggleOp)}
-                  >
-                    {copy(locale, toggleOp)}
-                  </Button>
-                )
-                : null}
-              {canReconnect
-                ? (
-                  <Button
-                    presentation="icon"
-                    disabled={busy}
-                    aria-label={copy(locale, "connection.reconnect")}
-                    title={copy(locale, "connection.reconnect")}
-                    data-channel-action="connection.reconnect"
-                    onClick={() => void runAction("connection.reconnect")}
-                  >
-                    <Icon name="host:refresh" />
-                  </Button>
-                )
-                : null}
-            </div>
-          )
-          : null}
+        <DetailHeaderActions
+          locale={locale}
+          canToggle={canToggle}
+          toggleOp={toggleOp}
+          toggleBusy={busy}
+          onToggle={() => void runAction(toggleOp)}
+          formActions={headerFormActions}
+        />
       </header>
 
       {availableTabs.length > 1
@@ -314,6 +286,7 @@ export function RemoteChannelDetailPane({
                 account={account}
                 writable={canMutate}
                 onSaved={onMutated}
+                onFormActionsChange={handleFormActionsChange}
               />
             )
             : effectiveTab === "runtime"
@@ -338,28 +311,21 @@ function RemoteConnectionConfiguration({
   account,
   writable,
   onSaved,
+  onFormActionsChange,
 }: {
   readonly pageProps: ChannelPageProps;
   readonly node: MeshChannelNode;
   readonly account: MeshChannelAccount;
   readonly writable: boolean;
   readonly onSaved: () => void;
+  readonly onFormActionsChange: (actions: DetailFormActions | undefined) => void;
 }) {
   const { locale } = pageProps;
   const credentialed = account.adapterKind !== "simulator";
   const schema = useMemo(() => remoteConfigurationSchema(locale, credentialed), [locale, credentialed]);
   const initialGroupMode = groupModeFromSelectors(account.selectors);
-  const [draft, setDraft] = useState<Record<string, unknown>>(() => ({
-    displayName: account.displayName ?? "",
-    groupMode: initialGroupMode,
-    ...(credentialed
-      ? {
-        appId: account.appId ?? "",
-        appSecret: "",
-        tenantId: account.tenantId ?? "",
-      }
-      : {}),
-  }));
+  const [draft, setDraft] = useState<Record<string, unknown>>(() => initialRemoteDraft(account, credentialed));
+  const [resetVersion, setResetVersion] = useState(0);
   const [valid, setValid] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -374,10 +340,18 @@ function RemoteConnectionConfiguration({
       || tenantId !== (account.tenantId ?? "").trim()
       || secret !== ""
     ));
+  const canReset = !busy && writable && dirty;
+  const canSave = !busy && writable && valid && dirty && name !== "";
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy || !writable || !valid || !dirty || name === "") return;
+  const resetDraft = () => {
+    if (!canReset) return;
+    setDraft(initialRemoteDraft(account, credentialed));
+    setValid(true);
+    setResetVersion(value => value + 1);
+  };
+
+  const save = async () => {
+    if (!canSave) return;
     setBusy(true);
     try {
       const result = await updateRemoteChannelConnection(node.nodeId, account.connectionToken, {
@@ -401,15 +375,49 @@ function RemoteConnectionConfiguration({
     }
   };
 
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void save();
+  };
+
+  const resetRef = useRef(resetDraft);
+  resetRef.current = resetDraft;
+  const saveRef = useRef(() => void save());
+  saveRef.current = () => void save();
+  const reportRef = useRef(onFormActionsChange);
+  reportRef.current = onFormActionsChange;
+
+  useEffect(() => {
+    if (!writable) {
+      reportRef.current(undefined);
+      return;
+    }
+    reportRef.current({
+      canReset,
+      canSave,
+      busy,
+      onReset: () => resetRef.current(),
+      onSave: () => saveRef.current(),
+    });
+  }, [writable, canReset, canSave, busy]);
+
+  useEffect(() => () => {
+    reportRef.current(undefined);
+  }, []);
+
+  const formIdentity = resetVersion === 0
+    ? `${node.nodeId}:${account.connectionToken}`
+    : `${node.nodeId}:${account.connectionToken}:${resetVersion}`;
+
   return (
     <form
       className="cxc-channel-form"
       data-channel-page="remote-configuration"
       data-channel-detail={account.connectionToken}
-      onSubmit={event => void submit(event)}
+      onSubmit={submit}
     >
       <SchemaForm
-        identity={`${node.nodeId}:${account.connectionToken}`}
+        identity={formIdentity}
         schema={schema}
         value={draft}
         locale={locale}
@@ -420,11 +428,6 @@ function RemoteConnectionConfiguration({
         }}
         onValidationChange={next => setValid(next.valid)}
       />
-      <div className="cxc-channel-actions">
-        <Button variant="primary" type="submit" disabled={busy || !writable || !valid || !dirty || name === ""}>
-          {copy(locale, "configuration.save")}
-        </Button>
-      </div>
     </form>
   );
 }
@@ -514,12 +517,15 @@ function RemoteConnectionLogs({
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const requestRef = useRef(0);
+  const inFlightRef = useRef(false);
   const canQuery = node.online && node.remoteWritable !== false;
 
-  const load = async (next?: string) => {
+  const load = useCallback(async (next?: string, silent = false) => {
     if (!canQuery) return;
+    if (silent && inFlightRef.current) return;
     const id = ++requestRef.current;
-    setLoading(true);
+    inFlightRef.current = true;
+    if (!silent) setLoading(true);
     try {
       const page = await queryRemoteChannelLogs(node.nodeId, account.connectionToken, {
         limit: 25,
@@ -534,18 +540,24 @@ function RemoteConnectionLogs({
       setCursor(page.nextCursor);
       setFailed(false);
     } catch {
-      if (requestRef.current === id) setFailed(true);
+      if (requestRef.current === id && !silent) setFailed(true);
     } finally {
-      if (requestRef.current === id) setLoading(false);
+      if (requestRef.current === id) {
+        inFlightRef.current = false;
+        if (!silent) setLoading(false);
+      }
     }
-  };
+  }, [canQuery, node.nodeId, account.connectionToken]);
 
   useEffect(() => {
     if (canQuery) void load();
     return () => {
       requestRef.current += 1;
+      inFlightRef.current = false;
     };
-  }, [node.nodeId, account.connectionToken, canQuery]);
+  }, [load, canQuery]);
+
+  useAutoRevalidate(canQuery, () => void load(undefined, true));
 
   const needle = searchText(query);
   const filtered = entries.filter(entry =>
@@ -571,17 +583,6 @@ function RemoteConnectionLogs({
             aria-label={copy(locale, "search.logs")}
           />
         }
-        actions={
-          <Button
-            presentation="icon"
-            aria-label={copy(locale, "logs.refresh")}
-            title={copy(locale, "logs.refresh")}
-            disabled={!canQuery || loading}
-            onClick={() => void load()}
-          >
-            <Icon name="refresh" />
-          </Button>
-        }
       />
       <div className="cxc-channel-results" aria-busy={loading}>
         {filtered.length === 0
@@ -599,6 +600,9 @@ function RemoteConnectionLogs({
                   ? "logs.empty"
                   : "logs.no-match",
               )}
+              action={failed && canQuery
+                ? <Button onClick={() => void load()}>{copy(locale, "configuration.retry")}</Button>
+                : undefined}
             />
           )
           : filtered.map(entry => (

@@ -105,12 +105,26 @@ const hooks = registerHooks({
 
 const workspaceModel = await import("../dist/workspace-model.js");
 const hostWorkspace = await import("../dist/host-workspace.js");
+const autoRevalidate = await import("../dist/auto-revalidate.js");
+const formActions = await import("../dist/connection-form-actions.js");
 const { ChannelList } = await import("../dist/pages/list.js");
 const { ChannelSidebar } = await import("../dist/pages/channel-sidebar.js");
 const { ChannelDetailPane } = await import("../dist/pages/channel-detail-pane.js");
 const { ChannelConversationCatalog } = await import("../dist/conversation-catalog.js");
 const { apply } = await import("../dist/channel.js");
 hooks.deregister();
+
+function extractDetailHeader(html) {
+  const match = html.match(/<header class="cxc-detail-header">[\s\S]*?<\/header>/);
+  assert.ok(match, "expected detail header in rendered HTML");
+  return match[0];
+}
+
+function extractDetailBody(html) {
+  const match = html.match(/<div[^>]*class="cxc-detail-body"[\s\S]*$/);
+  assert.ok(match, "expected detail body in rendered HTML");
+  return match[0];
+}
 
 const sampleAccounts = [
   {
@@ -380,7 +394,16 @@ test("ChannelList renders master-detail split layout with Host WorkspaceColumns,
     assert.match(html, /data-channel-tab="logs"/);
     assert.match(html, /data-channel-tab="sessions"/);
     assert.match(html, /data-channel-action="connection\.disable"/);
-    assert.match(html, /data-channel-action="connection\.reconnect"/);
+    // Manual refresh/reconnect icon button is removed from the detail header.
+    assert.doesNotMatch(html, /data-channel-action="connection\.reconnect"/);
+    assert.doesNotMatch(html, /data-icon="host:refresh"/);
+    assert.doesNotMatch(html, /data-icon="refresh"/);
+    // Form Undo/Save actions live in the top-right detail header (no bottom footer bar).
+    const header = extractDetailHeader(html);
+    const body = extractDetailBody(html);
+    assert.match(header, /data-channel-form-action="reset"[^>]*>.*撤销修改/);
+    assert.match(header, /data-channel-form-action="save"[^>]*>.*保存/);
+    assert.doesNotMatch(body, /cxc-channel-actions/);
     // When WorkspaceColumns hosts the header, no duplicate inline sidebar header is rendered.
     assert.doesNotMatch(html, /cxc-sidebar-header"/);
   } finally {
@@ -569,6 +592,222 @@ test("ChannelDetailPane renders narrow back button, desktop expand button, and e
   );
   assert.match(collapsedHtml, /data-icon="host:sidebar-expand"/);
   assert.doesNotMatch(collapsedHtml, /<style>/);
+});
+
+test("ChannelDetailPane uses icon-only status/device indicators with tooltips, puts Undo/Save in top-right header, and omits manual refresh across all tabs", () => {
+  const manager = createManager();
+  const accountWithAvatar = {
+    ...sampleAccounts[0],
+    accountAvatar: { mediaType: "image/png", data: "iVBORw0KGgo=" },
+  };
+  const configHtml = renderToStaticMarkup(
+    createElement(ChannelDetailPane, {
+      pageProps: basePageProps(manager),
+      snapshot: manager.snapshot(),
+      account: accountWithAvatar,
+      activeTab: "configuration",
+      availableTabs: ["configuration", "runtime", "logs", "sessions"],
+      onSelectTab() {},
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      canCreate: true,
+      allowConnectionControl: true,
+      deviceNode: { isSelf: true, displayName: "C0M3WPP2CG", online: true },
+    }),
+  );
+  const header = extractDetailHeader(configHtml);
+  const body = extractDetailBody(configHtml);
+
+  // Icon-only status + platform + local device indicators with accessible tooltips.
+  assert.match(header, /data-channel-status-indicator="true"/);
+  assert.match(header, /data-status-tone="ready"/);
+  assert.match(header, /data-has-avatar="true"/);
+  assert.match(header, /title="飞书 · 已连接"/);
+  assert.match(header, /aria-label="飞书 · 已连接"/);
+  assert.match(header, /data-channel-device-indicator="true"/);
+  assert.match(header, /data-device-kind="local"/);
+  assert.match(header, /data-icon="host:monitor"/);
+  assert.match(header, /title="本机 · C0M3WPP2CG"/);
+  assert.match(header, /aria-label="本机 · C0M3WPP2CG"/);
+
+  // Zero text pill badges or platform/status text labels in the header.
+  assert.doesNotMatch(header, /cxc-detail-device-pill/);
+  assert.doesNotMatch(header, /cxc-detail-platform/);
+  assert.doesNotMatch(header, /data-badge-tone=/);
+  const headerVisibleText = header.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  assert.doesNotMatch(headerVisibleText, /本机 · C0M3WPP2CG/);
+  assert.doesNotMatch(headerVisibleText, /飞书/);
+  assert.doesNotMatch(headerVisibleText, /已连接/);
+
+  // Undo & Save live in the top-right header action bar; no bottom footer bar in body.
+  assert.match(header, /data-channel-detail-actions="true"/);
+  assert.match(header, /data-channel-action="connection\.disable"/);
+  assert.match(header, /data-channel-form-action="reset"/);
+  assert.match(header, /撤销修改/);
+  assert.match(header, /data-channel-form-action="save"/);
+  assert.match(header, /保存/);
+  assert.doesNotMatch(body, /cxc-channel-actions/);
+
+  // Zero manual refresh buttons across configuration, runtime, logs, and sessions tabs.
+  for (const tab of ["configuration", "runtime", "logs", "sessions"]) {
+    const tabHtml = renderToStaticMarkup(
+      createElement(ChannelDetailPane, {
+        pageProps: basePageProps(manager),
+        snapshot: manager.snapshot(),
+        account: sampleAccounts[0],
+        activeTab: tab,
+        availableTabs: ["configuration", "runtime", "logs", "sessions"],
+        onSelectTab() {},
+        narrow: false,
+        listCollapsed: false,
+        onReturnToList() {},
+        onExpandList() {},
+        canCreate: true,
+        allowConnectionControl: true,
+      }),
+    );
+    assert.doesNotMatch(tabHtml, /data-icon="host:refresh"/);
+    assert.doesNotMatch(tabHtml, /data-icon="refresh"/);
+    const tabHeader = extractDetailHeader(tabHtml);
+    assert.doesNotMatch(tabHeader, /data-channel-device-indicator=/);
+    if (tab !== "configuration") {
+      assert.doesNotMatch(tabHeader, /data-channel-form-action=/);
+    }
+  }
+});
+
+test("inspectHostedConnectionFormFooter mirrors Host Undo/Save state and triggers Host handlers without mutating DOM", () => {
+  let resetClicks = 0;
+  let formSubmits = 0;
+  const resetBtn = {
+    disabled: false,
+    getAttribute: () => null,
+    click() {
+      resetClicks += 1;
+    },
+  };
+  const submitBtn = {
+    disabled: false,
+    classList: { contains: () => false },
+    form: {
+      requestSubmit() {
+        formSubmits += 1;
+      },
+    },
+    getAttribute: () => null,
+    click() {
+      formSubmits += 100;
+    },
+  };
+  const footer = {
+    querySelector(selector) {
+      if (selector.includes("type=\"button\"")) return resetBtn;
+      if (selector.includes("type=\"submit\"")) return submitBtn;
+      return null;
+    },
+  };
+  let rootHidden = false;
+  const rootPage = {
+    hasAttribute: name => name === "hidden" && rootHidden,
+    querySelector: selector => (selector.includes("cxf-form-page-footer") ? footer : null),
+  };
+  const seat = {
+    querySelector: selector => (selector === ".cxf-form-page-root" ? rootPage : null),
+  };
+
+  const bound = formActions.inspectHostedConnectionFormFooter(seat);
+  assert.equal(bound.bound, true);
+  assert.equal(bound.actions?.canReset, true);
+  assert.equal(bound.actions?.canSave, true);
+  assert.equal(bound.actions?.busy, false);
+  bound.actions?.onReset();
+  bound.actions?.onSave();
+  assert.equal(resetClicks, 1);
+  assert.equal(formSubmits, 1);
+
+  resetBtn.disabled = true;
+  submitBtn.disabled = true;
+  const clean = formActions.inspectHostedConnectionFormFooter(seat);
+  assert.equal(clean.actions?.canReset, false);
+  assert.equal(clean.actions?.canSave, false);
+
+  rootHidden = true;
+  const subpageOpen = formActions.inspectHostedConnectionFormFooter(seat);
+  assert.equal(subpageOpen.bound, true);
+  assert.equal(subpageOpen.actions, undefined);
+});
+
+test("startAutoRevalidation polls while visible, pauses when hidden, and revalidates on focus/visibilitychange", () => {
+  let visible = true;
+  let focusHandler;
+  let visibilityHandler;
+  let intervalCallback;
+  let intervalMs;
+  let cleared = 0;
+  let calls = 0;
+
+  const stop = autoRevalidate.startAutoRevalidation(
+    {
+      enabled: true,
+      revalidateOnMount: true,
+      onRevalidate: () => {
+        calls += 1;
+      },
+    },
+    {
+      addWindowListener(_type, listener) {
+        focusHandler = listener;
+        return () => {
+          focusHandler = undefined;
+        };
+      },
+      addDocumentListener(_type, listener) {
+        visibilityHandler = listener;
+        return () => {
+          visibilityHandler = undefined;
+        };
+      },
+      isVisible: () => visible,
+      setInterval(cb, ms) {
+        intervalCallback = cb;
+        intervalMs = ms;
+        return 42;
+      },
+      clearInterval() {
+        cleared += 1;
+        intervalCallback = undefined;
+      },
+    },
+  );
+
+  assert.equal(calls, 1, "revalidates immediately on mount");
+  assert.equal(intervalMs, autoRevalidate.DEFAULT_AUTO_REVALIDATE_INTERVAL_MS);
+  assert.ok(intervalMs >= 10_000 && intervalMs <= 15_000);
+
+  intervalCallback();
+  assert.equal(calls, 2, "polls while visible");
+
+  focusHandler();
+  assert.equal(calls, 3, "revalidates on window focus");
+
+  visible = false;
+  visibilityHandler();
+  assert.equal(cleared, 1, "pauses interval when hidden");
+  assert.equal(intervalCallback, undefined);
+  focusHandler();
+  assert.equal(calls, 3, "skips revalidation while hidden");
+
+  visible = true;
+  visibilityHandler();
+  assert.equal(calls, 4, "revalidates immediately upon returning visible");
+  assert.equal(typeof intervalCallback, "function", "resumes polling when visible");
+
+  stop();
+  assert.equal(cleared, 2, "clears interval on cleanup");
+  assert.equal(focusHandler, undefined);
+  assert.equal(visibilityHandler, undefined);
 });
 
 test("settings page metadata declares contentInset none, search header action, and falls back when older Host rejects host:search", () => {

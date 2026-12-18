@@ -164,17 +164,6 @@ function ConversationDetail(props: ChannelPageProps & { readonly manager: Channe
               placeholder={copy(props.locale, showBindings ? "search.bindings" : "search.messages")}
             />
           }
-          actions={
-            <Button
-              presentation="icon"
-              disabled={loading}
-              aria-label={copy(props.locale, "conversation.refresh")}
-              title={copy(props.locale, "conversation.refresh")}
-              onClick={() => void load()}
-            >
-              <Icon name="refresh" />
-            </Button>
-          }
         />
         <div className="cxc-channel-results" aria-busy={loading}>
           {showBindings
@@ -305,6 +294,9 @@ function ConversationDetail(props: ChannelPageProps & { readonly manager: Channe
                     ? "sessions.empty"
                     : "messages.empty",
                 )}
+                action={failed
+                  ? <Button onClick={() => void load()}>{copy(props.locale, "configuration.retry")}</Button>
+                  : undefined}
               />
             )
             : null}

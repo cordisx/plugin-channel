@@ -1,5 +1,6 @@
 import type { ChannelManagerV2 } from "@cordisx/protocol/channel-manager/v2";
 import type { CordisXReactPageProps, NotificationsV1 } from "cordisx/contracts";
+import type { DetailFormActions } from "./connection-form-actions.js";
 import type { ChannelHeaderBridge } from "./host-workspace.js";
 
 export interface ChannelPageProps extends CordisXReactPageProps {
@@ -13,4 +14,5 @@ export interface ChannelPageProps extends CordisXReactPageProps {
   readonly embedded?: boolean;
   readonly hasHostSearchAction?: boolean;
   readonly headerBridge?: ChannelHeaderBridge;
+  readonly onFormActionsChange?: (actions: DetailFormActions | undefined) => void;
 }
