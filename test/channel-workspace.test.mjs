@@ -685,15 +685,16 @@ test("ChannelDetailPane uses icon-only status/device indicators with tooltips, p
       canCreate: true,
       allowConnectionControl: true,
       deviceNode: { isSelf: true, displayName: "C0M3WPP2CG", online: true },
-      onBackToChat() {},
     }),
   );
   const header = extractDetailHeader(configHtml);
   const body = extractDetailBody(configHtml);
 
-  // Icon-only back-to-chat button with tooltip appears when entering Settings from Chat mode.
-  assert.match(header, /aria-label="返回聊天"[^>]*data-channel-back-to-chat="true"/);
-  assert.match(header, /data-icon="host:back"/);
+  // Level-1 Connection Detail header has zero back-to-chat arrow and starts directly with the bot avatar.
+  assert.doesNotMatch(header, /data-channel-back-to-chat="true"/);
+  assert.doesNotMatch(header, /aria-label="返回聊天"/);
+  assert.doesNotMatch(header, /data-icon="host:back"/);
+  assert.match(header, /<div class="cxc-detail-header-leading"><span class="cxc-detail-avatar-wrap"/);
 
   // Icon-only status + platform + local device indicators with accessible tooltips.
   assert.match(header, /data-channel-status-indicator="true"/);

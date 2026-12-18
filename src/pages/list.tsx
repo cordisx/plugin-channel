@@ -604,7 +604,6 @@ export function ChannelList(props: ChannelPageProps) {
         onReturnToList={() => setShowingDetail(false)}
         onExpandList={() => setListCollapsed(false)}
         onMutated={refreshMesh}
-        onBackToChat={forceSettings ? undefined : () => setPaneMode("chat")}
       />
     )
     : (
@@ -624,7 +623,6 @@ export function ChannelList(props: ChannelPageProps) {
         allowConnectionControl={allowConnectionControl}
         allowConnectionReconnect={allowConnectionReconnect}
         deviceNode={groupedByDevice ? selectedNode : undefined}
-        onBackToChat={!selectedAccount || forceSettings ? undefined : () => setPaneMode("chat")}
       />
     );
 
