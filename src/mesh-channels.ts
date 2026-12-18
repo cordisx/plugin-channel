@@ -13,6 +13,7 @@ import { copy } from "./locales.js";
 import type { ChannelPlatform } from "./forms.js";
 
 export interface MeshChannelAccount extends ChannelManagerAccountV4 {
+  readonly meshConnectionToken?: string;
   readonly selectors?: readonly ChannelManagerSelectorV2[];
   readonly appId?: string;
   readonly tenantId?: string;
@@ -201,6 +202,76 @@ export function formatDeviceGroupLabel(node: Pick<MeshChannelNode, "isSelf" | "d
   return `${localPrefix} · ${node.displayName}`;
 }
 
+function normalizedMatchName(value: string | undefined): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+/**
+ * Attach deterministic server `meshConnectionToken` (`chm_...`) from `/api/mesh/channels/overview`
+ * onto authoritative local `channelManager` accounts while preserving their local `connectionToken`
+ * (`chm1_...`) for Host Settings forms and local `channelManager` methods.
+ */
+function mergeSelfAccounts(
+  localAccounts: readonly ChannelManagerAccountV4[],
+  overviewAccounts: readonly MeshChannelAccount[],
+): readonly MeshChannelAccount[] {
+  if (localAccounts.length === 0 || overviewAccounts.length === 0) return localAccounts;
+
+  const matchedOverviewByLocal = new Map<number, MeshChannelAccount>();
+  const usedOverview = new Set<number>();
+
+  const runPass = (predicate: (local: ChannelManagerAccountV4, candidate: MeshChannelAccount) => boolean) => {
+    for (let localIndex = 0; localIndex < localAccounts.length; localIndex += 1) {
+      if (matchedOverviewByLocal.has(localIndex)) continue;
+      const local = localAccounts[localIndex]!;
+      for (let overviewIndex = 0; overviewIndex < overviewAccounts.length; overviewIndex += 1) {
+        if (usedOverview.has(overviewIndex)) continue;
+        const candidate = overviewAccounts[overviewIndex]!;
+        if (predicate(local, candidate)) {
+          matchedOverviewByLocal.set(localIndex, candidate);
+          usedOverview.add(overviewIndex);
+          break;
+        }
+      }
+    }
+  };
+
+  // Pass 0: identical token match (non-ephemeral or already aligned tokens).
+  runPass((local, candidate) => local.connectionToken === candidate.connectionToken);
+
+  // Pass 1: exact adapterKind + displayName match.
+  runPass((local, candidate) => {
+    const localName = normalizedMatchName(local.displayName);
+    const candidateName = normalizedMatchName(candidate.displayName);
+    return local.adapterKind === candidate.adapterKind
+      && localName !== undefined
+      && candidateName !== undefined
+      && localName === candidateName;
+  });
+
+  // Pass 2: exact adapterKind + accountName match.
+  runPass((local, candidate) => {
+    const localName = normalizedMatchName(local.accountName);
+    const candidateName = normalizedMatchName(candidate.accountName);
+    return local.adapterKind === candidate.adapterKind
+      && localName !== undefined
+      && candidateName !== undefined
+      && localName === candidateName;
+  });
+
+  // Pass 3: remaining unmatched single/order fallback per adapterKind.
+  runPass((local, candidate) => local.adapterKind === candidate.adapterKind);
+
+  return localAccounts.map((local, index) => {
+    const matched = matchedOverviewByLocal.get(index);
+    if (!matched) return local;
+    return {
+      ...local,
+      meshConnectionToken: matched.connectionToken,
+    };
+  });
+}
+
 /** Merge authoritative local channelManager snapshot with optional Mesh peers overview. */
 export function buildDeviceNodes(
   localAccounts: readonly ChannelManagerAccountV4[],
@@ -228,7 +299,7 @@ export function buildDeviceNodes(
         online: true,
         revision: localSnapshot.revision,
         availableOperations: localSnapshot.availableOperations,
-        accounts: localAccounts,
+        accounts: mergeSelfAccounts(localAccounts, node.accounts),
         remoteWritable: true,
       }
       : node
@@ -421,25 +492,34 @@ export function useMeshChannelOverview(
   intervalMs: number = DEFAULT_AUTO_REVALIDATE_INTERVAL_MS,
 ): {
   readonly overview: MeshChannelsOverview | undefined;
+  readonly loading: boolean;
   readonly refresh: () => void;
 } {
   const [overview, setOverview] = useState<MeshChannelsOverview | undefined>(undefined);
+  const [loaded, setLoaded] = useState<boolean>(!enabled);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
   const requestRef = useRef<AbortController | undefined>(undefined);
 
-  const load = useCallback(() => {
+  const fetchOverview = useCallback((markRefreshing: boolean) => {
     if (!enabled) return;
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
+    if (markRefreshing) setRefreshing(true);
     void fetchMeshChannelsOverview(controller.signal).then(next => {
       if (controller.signal.aborted) return;
       if (next !== undefined) setOverview(next);
+      setLoaded(true);
+      setRefreshing(false);
     });
   }, [enabled]);
 
-  useAutoRevalidate(enabled, load, { intervalMs, revalidateOnMount: true });
+  const revalidate = useCallback(() => fetchOverview(false), [fetchOverview]);
+  const refresh = useCallback(() => fetchOverview(true), [fetchOverview]);
+
+  useAutoRevalidate(enabled, revalidate, { intervalMs, revalidateOnMount: true });
 
   useEffect(() => () => requestRef.current?.abort(), []);
 
-  return { overview, refresh: load };
+  return { overview, loading: enabled && (!loaded || refreshing), refresh };
 }

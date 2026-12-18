@@ -51,7 +51,7 @@ export function ChannelList(props: ChannelPageProps) {
   const configurationOnly = props.configurationOnly ?? false;
   const restricted = snapshotOnly || configurationOnly;
   const { snapshot, accounts: localAccounts } = useChannelWorkspaceModel(manager);
-  const { overview: meshOverview, refresh: refreshMesh } = useMeshChannelOverview(true);
+  const { overview: meshOverview, loading: meshOverviewLoading, refresh: refreshMesh } = useMeshChannelOverview(true);
   const HostWorkspaceColumns = useMemo(() => resolveWorkspaceColumns(), []);
   const useHostColumns = HostWorkspaceColumns !== undefined;
   const headerBridge = props.headerBridge;
@@ -362,6 +362,7 @@ export function ChannelList(props: ChannelPageProps) {
         node={selectedNode}
         selfNodeId={selfNodeId}
         account={selectedAccount}
+        meshOverviewLoading={meshOverviewLoading}
         groupedByDevice={groupedByDevice}
         narrow={narrow}
         listCollapsed={desktopListCollapsed}

@@ -6,7 +6,7 @@ import type {
 import type { ChannelManagerBindingDisplayV1 } from "@cordisx/protocol/channel-manager/v9";
 import type { RasterImageSnapshotV1 } from "@cordisx/protocol/raster-image/v1";
 import { copy, type CopyKey } from "./locales.js";
-import { normalizeRasterImageSnapshot } from "./mesh-channels.js";
+import { type MeshChannelAccount, type MeshChannelNode, normalizeRasterImageSnapshot } from "./mesh-channels.js";
 import { searchText } from "./presentation.js";
 
 export type ChannelChatConversationKind = "group" | "direct" | "broadcast";
@@ -520,6 +520,50 @@ export function buildAbsoluteDeepLink(relativeUrl: string, origin?: string): str
     ?? (typeof window !== "undefined" && window.location?.origin ? window.location.origin : "");
   if (!base || relativeUrl.startsWith("http://") || relativeUrl.startsWith("https://")) return relativeUrl;
   return `${base.replace(/\/$/u, "")}${relativeUrl.startsWith("/") ? relativeUrl : `/${relativeUrl}`}`;
+}
+
+export type ChannelChatTarget =
+  | { readonly mode: "offline" }
+  | { readonly mode: "awaiting-mesh" }
+  | { readonly mode: "http"; readonly nodeId: string; readonly connectionToken: string }
+  | { readonly mode: "local-fallback"; readonly connectionToken: string };
+
+/**
+ * Resolve how `ChannelChatPane` should query conversations, messages, and bindings.
+ *
+ * Local `channelManager.snapshot()` emits ephemeral browser-memory tokens (`chm1_...`)
+ * whereas `/api/mesh/nodes/:nodeId/channels/connections/:token/...` expects deterministic
+ * server tokens (`chm_...`) from `/api/mesh/channels/overview` alongside a real `nodeId`.
+ * Avoid firing doomed 404s against placeholder `nodeId === "local"` or `chm1_...` tokens:
+ * wait cleanly while `meshOverview` is loading, then either query the unified HTTP route
+ * with `meshConnectionToken` or fall back directly to local `channelManager` methods on
+ * older Hosts where `/api/mesh/channels/overview` is unavailable.
+ */
+export function resolveChannelChatTarget(
+  node: Pick<MeshChannelNode, "nodeId" | "isSelf" | "online">,
+  account: Pick<MeshChannelAccount, "connectionToken" | "meshConnectionToken">,
+  options: { readonly meshOverviewLoading?: boolean } = {},
+): ChannelChatTarget {
+  if (!node.isSelf && !node.online) return { mode: "offline" };
+  if (!node.isSelf) {
+    return {
+      mode: "http",
+      nodeId: node.nodeId,
+      connectionToken: account.meshConnectionToken ?? account.connectionToken,
+    };
+  }
+  const hasPlaceholderNode = node.nodeId === "local";
+  const hasEphemeralTokenOnly = account.meshConnectionToken === undefined
+    && account.connectionToken.startsWith("chm1_");
+  if (hasPlaceholderNode || hasEphemeralTokenOnly) {
+    if (options.meshOverviewLoading) return { mode: "awaiting-mesh" };
+    return { mode: "local-fallback", connectionToken: account.connectionToken };
+  }
+  return {
+    mode: "http",
+    nodeId: node.nodeId,
+    connectionToken: account.meshConnectionToken ?? account.connectionToken,
+  };
 }
 
 /**

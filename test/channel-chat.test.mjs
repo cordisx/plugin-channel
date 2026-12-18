@@ -27,7 +27,23 @@ const hooks = registerHooks({
       return {
         format: "module",
         shortCircuit: true,
-        source: `export * from ${JSON.stringify(react)};
+        source: `import * as RealReact from ${JSON.stringify(react)};
+          export * from ${JSON.stringify(react)};
+          export function useState(initial) {
+            return globalThis.__channelChatHookRunner ? globalThis.__channelChatHookRunner.useState(initial) : RealReact.useState(initial);
+          }
+          export function useEffect(effect, deps) {
+            return globalThis.__channelChatHookRunner ? globalThis.__channelChatHookRunner.useEffect(effect, deps) : RealReact.useEffect(effect, deps);
+          }
+          export function useCallback(fn, deps) {
+            return globalThis.__channelChatHookRunner ? globalThis.__channelChatHookRunner.useCallback(fn, deps) : RealReact.useCallback(fn, deps);
+          }
+          export function useMemo(factory, deps) {
+            return globalThis.__channelChatHookRunner ? globalThis.__channelChatHookRunner.useMemo(factory, deps) : RealReact.useMemo(factory, deps);
+          }
+          export function useRef(initial) {
+            return globalThis.__channelChatHookRunner ? globalThis.__channelChatHookRunner.useRef(initial) : RealReact.useRef(initial);
+          }
           export function defineReactPage(component) { return () => component; }`,
       };
     }
@@ -646,4 +662,285 @@ test("ChannelChatContextMenu renders open-source, open-new-tab, copy-link, and r
   assert.match(html, /复制链接/);
   assert.match(html, /data-context-action="reply"/);
   assert.match(html, /回复此消息/);
+});
+
+function createHookHarness(renderFn) {
+  const states = [];
+  const refs = [];
+  const memos = [];
+  const effects = [];
+  let cursor = { state: 0, ref: 0, memo: 0, effect: 0 };
+  let dirty = false;
+
+  const depsChanged = (prev, next) =>
+    !prev || !next || prev.length !== next.length || prev.some((item, index) => !Object.is(item, next[index]));
+
+  const runner = {
+    useState(initial) {
+      const index = cursor.state++;
+      if (!(index in states)) {
+        states[index] = typeof initial === "function" ? initial() : initial;
+      }
+      const setState = next => {
+        const value = typeof next === "function" ? next(states[index]) : next;
+        if (!Object.is(states[index], value)) {
+          states[index] = value;
+          dirty = true;
+        }
+      };
+      return [states[index], setState];
+    },
+    useRef(initial) {
+      const index = cursor.ref++;
+      if (!(index in refs)) refs[index] = { current: initial };
+      return refs[index];
+    },
+    useMemo(factory, deps) {
+      const index = cursor.memo++;
+      const prev = memos[index];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        const value = factory();
+        memos[index] = { deps, value };
+        return value;
+      }
+      return prev.value;
+    },
+    useCallback(fn, deps) {
+      return runner.useMemo(() => fn, deps);
+    },
+    useEffect(effect, deps) {
+      const index = cursor.effect++;
+      const prev = effects[index];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        effects[index] = { deps, effect, cleanup: prev?.cleanup, pending: true };
+      }
+    },
+  };
+
+  let currentProps;
+  const renderOnce = props => {
+    currentProps = props;
+    cursor = { state: 0, ref: 0, memo: 0, effect: 0 };
+    dirty = false;
+    globalThis.__channelChatHookRunner = runner;
+    try {
+      renderFn(currentProps);
+    } finally {
+      delete globalThis.__channelChatHookRunner;
+    }
+    for (const entry of effects) {
+      if (entry && entry.pending) {
+        entry.pending = false;
+        entry.cleanup?.();
+        const cleanup = entry.effect();
+        entry.cleanup = typeof cleanup === "function" ? cleanup : undefined;
+      }
+    }
+  };
+
+  const settle = async (props = currentProps) => {
+    renderOnce(props);
+    for (let step = 0; step < 8; step += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+      if (!dirty) break;
+      renderOnce(currentProps);
+    }
+  };
+
+  const unmount = () => {
+    for (const entry of effects) entry?.cleanup?.();
+  };
+
+  return { settle, unmount };
+}
+
+test("resolveChannelChatTarget waits while meshOverview loads, uses chm_... on self nodes, and falls back to local chm1_... when meshOverview is unavailable", () => {
+  const placeholderLocalNode = { nodeId: "local", isSelf: true, online: true };
+  const resolvedLocalNode = { nodeId: "node-mac", isSelf: true, online: true };
+  const ephemeralLocalAccount = { connectionToken: "chm1_ephemeral_1" };
+  const resolvedSelfAccount = { connectionToken: "chm1_ephemeral_1", meshConnectionToken: "chm_server_1" };
+
+  assert.deepEqual(
+    chatApi.resolveChannelChatTarget(placeholderLocalNode, ephemeralLocalAccount, { meshOverviewLoading: true }),
+    { mode: "awaiting-mesh" },
+  );
+  assert.deepEqual(
+    chatApi.resolveChannelChatTarget(resolvedLocalNode, ephemeralLocalAccount, { meshOverviewLoading: true }),
+    { mode: "awaiting-mesh" },
+  );
+  assert.deepEqual(
+    chatApi.resolveChannelChatTarget(resolvedLocalNode, resolvedSelfAccount, { meshOverviewLoading: false }),
+    { mode: "http", nodeId: "node-mac", connectionToken: "chm_server_1" },
+  );
+  assert.deepEqual(
+    chatApi.resolveChannelChatTarget(placeholderLocalNode, ephemeralLocalAccount, { meshOverviewLoading: false }),
+    { mode: "local-fallback", connectionToken: "chm1_ephemeral_1" },
+  );
+  assert.deepEqual(
+    chatApi.resolveChannelChatTarget(resolvedLocalNode, ephemeralLocalAccount, { meshOverviewLoading: false }),
+    { mode: "local-fallback", connectionToken: "chm1_ephemeral_1" },
+  );
+  assert.deepEqual(
+    chatApi.resolveChannelChatTarget({ nodeId: "node-gear", isSelf: false, online: false }, readyAccount),
+    { mode: "offline" },
+  );
+});
+
+test("ChannelChatPane waits for meshOverview instead of 404ing nodeId=local/chm1_..., uses chm_... for conversations/messages/bindings, and falls back cleanly on older Hosts", async () => {
+  const placeholderNode = { ...localNode, nodeId: "local" };
+  const ephemeralAccount = { ...readyAccount, connectionToken: "chm1_browser_only" };
+  const resolvedAccount = { ...ephemeralAccount, meshConnectionToken: "chm_deterministic_9" };
+
+  // SSR while awaiting meshOverview renders loading state rather than empty/error.
+  const waitingHtml = renderToStaticMarkup(
+    createElement(ChannelChatPane, {
+      pageProps: createPageProps(),
+      node: placeholderNode,
+      selfNodeId: "local",
+      account: ephemeralAccount,
+      meshOverviewLoading: true,
+      groupedByDevice: false,
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onOpenSettings() {},
+    }),
+  );
+  assert.match(waitingHtml, /aria-busy="true"/);
+  assert.match(waitingHtml, /正在加载…/);
+
+  const fetchUrls = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    fetchUrls.push(String(url));
+    if (String(url).includes("/conversations?")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          items: [{
+            conversationId: "oc_chat_1",
+            externalConversationId: "oc_chat_1",
+            kind: "group",
+            title: "联调群",
+            bindingCount: 1,
+            receivedCount: 1,
+            sentCount: 1,
+          }],
+        }),
+      };
+    }
+    if (String(url).includes("/messages?")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, items: [] }) };
+    }
+    if (String(url).includes("/bindings?")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, items: [] }) };
+    }
+    throw new Error(`unexpected url: ${url}`);
+  };
+
+  try {
+    const localPageCalls = [];
+    const pageProps = createPageProps({
+      manager: {
+        ...createPageProps().manager,
+        conversationPage: async req => {
+          localPageCalls.push(req);
+          return {
+            conversations: [{
+              conversationToken: "local-conv-1",
+              kind: "group",
+              name: "旧版 Host 本地群",
+              bindingCount: 0,
+              receivedCount: 1,
+              sentCount: 0,
+            }],
+          };
+        },
+        conversationActivity: async () => ({ entries: [] }),
+        conversationBindings: async () => ({ bindings: [] }),
+      },
+    });
+
+    // 1. Modern Host lifecycle: loading -> resolved with chm_...
+    const modernHarness = createHookHarness(props => ChannelChatPane(props));
+    await modernHarness.settle({
+      pageProps,
+      node: placeholderNode,
+      selfNodeId: "local",
+      account: ephemeralAccount,
+      meshOverviewLoading: true,
+      groupedByDevice: false,
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onOpenSettings() {},
+    });
+    assert.deepEqual(fetchUrls, []);
+    assert.deepEqual(localPageCalls, []);
+
+    await modernHarness.settle({
+      pageProps,
+      node: { ...localNode, nodeId: "node-mac", accounts: [resolvedAccount] },
+      selfNodeId: "node-mac",
+      account: resolvedAccount,
+      meshOverviewLoading: false,
+      groupedByDevice: false,
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onOpenSettings() {},
+    });
+    modernHarness.unmount();
+
+    assert.equal(fetchUrls.length, 3);
+    assert.ok(
+      fetchUrls.some(url =>
+        url.startsWith("/api/mesh/nodes/node-mac/channels/connections/chm_deterministic_9/conversations?")
+      ),
+    );
+    assert.ok(
+      fetchUrls.some(url =>
+        url.startsWith(
+          "/api/mesh/nodes/node-mac/channels/connections/chm_deterministic_9/conversations/oc_chat_1/messages?",
+        )
+      ),
+    );
+    assert.ok(
+      fetchUrls.some(url =>
+        url.startsWith(
+          "/api/mesh/nodes/node-mac/channels/connections/chm_deterministic_9/conversations/oc_chat_1/bindings?",
+        )
+      ),
+    );
+    assert.equal(fetchUrls.some(url => url.includes("chm1_browser_only") || url.includes("/nodes/local/")), false);
+
+    // 2. Older Host fallback: meshOverview finishes unavailable -> zero HTTP 404s, calls local conversationPage(chm1_...).
+    fetchUrls.length = 0;
+    const legacyHarness = createHookHarness(props => ChannelChatPane(props));
+    await legacyHarness.settle({
+      pageProps,
+      node: placeholderNode,
+      selfNodeId: "local",
+      account: ephemeralAccount,
+      meshOverviewLoading: false,
+      groupedByDevice: false,
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onOpenSettings() {},
+    });
+    legacyHarness.unmount();
+
+    assert.deepEqual(fetchUrls, []);
+    assert.equal(localPageCalls.length, 1);
+    assert.equal(localPageCalls[0].connectionToken, "chm1_browser_only");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });
