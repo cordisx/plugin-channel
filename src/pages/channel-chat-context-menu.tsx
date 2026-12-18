@@ -6,6 +6,7 @@ export interface ChannelChatContextMenuState {
   readonly x: number;
   readonly y: number;
   readonly messageId?: string;
+  readonly messageText?: string;
   readonly deepLinkUrl?: string;
   readonly bindingToken?: string;
   readonly canReply?: boolean;
@@ -18,6 +19,7 @@ export interface ChannelChatContextMenuProps {
   readonly onOpenSource?: (deepLinkUrl: string | undefined, bindingToken: string | undefined) => void;
   readonly onOpenNewTab?: (deepLinkUrl: string) => void;
   readonly onCopyLink?: (deepLinkUrl: string) => void;
+  readonly onCopyMessage?: (text: string) => void;
   readonly onReply?: (messageId: string) => void;
 }
 
@@ -43,6 +45,7 @@ export function ChannelChatContextMenu({
   onOpenSource,
   onOpenNewTab,
   onCopyLink,
+  onCopyMessage,
   onReply,
 }: ChannelChatContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -77,8 +80,9 @@ export function ChannelChatContextMenu({
 
   const hasSourceOpen = Boolean(menu.deepLinkUrl || menu.bindingToken);
   const hasLink = Boolean(menu.deepLinkUrl);
+  const hasCopyMessage = Boolean(menu.messageText && menu.messageText.trim() !== "" && onCopyMessage);
   const hasReply = Boolean(menu.canReply && menu.messageId && onReply);
-  if (!hasSourceOpen && !hasReply) return null;
+  if (!hasSourceOpen && !hasCopyMessage && !hasReply) return null;
 
   const pos = clampedPosition(menu.x, menu.y);
 
@@ -144,8 +148,26 @@ export function ChannelChatContextMenu({
           </button>
         )
         : null}
-      {hasSourceOpen && hasReply
+      {hasSourceOpen && (hasCopyMessage || hasReply)
         ? <div className="cxc-chat-context-menu-divider" role="separator" />
+        : null}
+      {hasCopyMessage && menu.messageText && onCopyMessage
+        ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="cxc-chat-context-menu-item"
+            data-context-action="copy-message"
+            onClick={() => {
+              const text = menu.messageText!;
+              onClose();
+              onCopyMessage(text);
+            }}
+          >
+            <Icon name="host:copy" className="cxc-chat-context-menu-icon" />
+            <span>{copy(locale, "chat.menu.copy-message")}</span>
+          </button>
+        )
         : null}
       {hasReply && menu.messageId && onReply
         ? (

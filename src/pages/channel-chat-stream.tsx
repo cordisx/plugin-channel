@@ -1,9 +1,8 @@
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
-import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "cordisx/react";
-import { Button, EmptyState, Icon } from "cordisx/ui";
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "cordisx/react";
+import { Button, EmptyState, Icon, type MarkdownEditorHandle } from "cordisx/ui";
 import {
   buildConversationDeepLink,
-  formatChatMessageTime,
   formatCopy,
   type MeshChannelBindingItem,
   type MeshChannelConversationItem,
@@ -12,9 +11,14 @@ import {
 import { resolveIconButton } from "../host-workspace.js";
 import { copy, type CopyKey } from "../locales.js";
 import type { MeshChannelNode } from "../mesh-channels.js";
-import { channelPlatformIcon } from "../platform-icons.js";
+import { ChannelChatComposer } from "./channel-chat-composer.js";
 import { ChannelChatContextMenu, type ChannelChatContextMenuState } from "./channel-chat-context-menu.js";
+import { ChannelChatMessageRow, type ChannelMessageSourceLink } from "./channel-chat-message.js";
+import { ChannelChatTimeline } from "./channel-chat-timeline.js";
 import { DetailAccountAvatar, DetailDeviceIndicator, DetailLeadingNavButton } from "./detail-header.js";
+
+const JUMP_LOCK_MS = 700;
+const HIGHLIGHT_MS = 1_800;
 
 export type ChannelChatEmptyStateKind =
   | "offline"
@@ -44,9 +48,11 @@ export interface ChannelChatStreamProps {
   readonly sending: boolean;
   readonly narrow: boolean;
   readonly listCollapsed: boolean;
+  readonly chatSettingsOpen?: boolean | undefined;
   readonly onReturnToList: () => void;
   readonly onExpandList: () => void;
   readonly onOpenSettings: () => void;
+  readonly onOpenChatSettings?: (() => void) | undefined;
   readonly onRetryConversations?: (() => void) | undefined;
   readonly onRetryLoad: () => void;
   readonly onLoadEarlier: () => void;
@@ -56,6 +62,7 @@ export interface ChannelChatStreamProps {
   readonly onOpenSession: (deepLinkUrl: string | undefined, bindingToken: string | undefined) => void;
   readonly onOpenNewTab: (deepLinkUrl: string) => void;
   readonly onCopyLink: (deepLinkUrl: string) => void;
+  readonly onCopyMessage?: ((text: string) => Promise<boolean>) | undefined;
 }
 
 function rasterDataUrl(mediaType: string, data: string): string {
@@ -64,58 +71,6 @@ function rasterDataUrl(mediaType: string, data: string): string {
 
 function isModifiedLinkClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
-}
-
-function truncateSnippet(text: string, maxLength = 72): string {
-  const singleLine = text.replace(/\s+/gu, " ").trim();
-  if (singleLine.length <= maxLength) return singleLine;
-  return `${singleLine.slice(0, maxLength - 1)}…`;
-}
-
-function messageStateLabel(locale: string, state: string | undefined): string | undefined {
-  if (!state) return undefined;
-  if (state === "sent" || state === "received") return undefined;
-  const known: Readonly<Record<string, CopyKey>> = {
-    sending: "tool.status.sending",
-    queued: "activity.queued",
-    processing: "activity.processing",
-    retrying: "activity.retrying",
-    "permission-pending": "activity.permission-pending",
-    denied: "activity.denied",
-    failed: "activity.failed",
-    cancelled: "activity.cancelled",
-    unknown: "activity.unknown",
-  };
-  const key = known[state];
-  return key ? copy(locale, key) : undefined;
-}
-
-function BotIdentityMiniAvatar({ account }: { readonly account: ChannelManagerAccountV4 }) {
-  const [failed, setFailed] = useState(false);
-  const avatar = account.accountAvatar;
-  if (avatar && !failed) {
-    return (
-      <img
-        className="cxc-chat-composer-avatar"
-        src={rasterDataUrl(avatar.mediaType, avatar.data)}
-        alt=""
-        draggable={false}
-        onError={() => setFailed(true)}
-      />
-    );
-  }
-  const platformIcon = channelPlatformIcon(account.adapterKind);
-  if (typeof platformIcon !== "string") {
-    return (
-      <img
-        className="cxc-chat-composer-avatar"
-        src={rasterDataUrl(platformIcon.image.mediaType, platformIcon.image.data)}
-        alt=""
-        draggable={false}
-      />
-    );
-  }
-  return <Icon name={platformIcon} className="cxc-chat-composer-avatar-icon" />;
 }
 
 export function ConversationAvatar({
@@ -152,6 +107,32 @@ export function ConversationAvatar({
   );
 }
 
+/** Resolve which message ID should be highlighted as active in the left timeline rail for the current scroll geometry. */
+export function resolveActiveChannelMessageId(
+  container: Pick<
+    HTMLElement,
+    "scrollHeight" | "scrollTop" | "clientHeight" | "getBoundingClientRect" | "querySelectorAll"
+  >,
+  messages: readonly Pick<MeshChannelMessageItem, "messageId">[],
+): string | undefined {
+  if (messages.length === 0) return undefined;
+  const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 8;
+  if (nearBottom) return messages.at(-1)?.messageId;
+  const containerTop = container.getBoundingClientRect().top;
+  const nodes = Array.from(container.querySelectorAll<HTMLElement>("[data-channel-message]"));
+  let activeId = messages[0]?.messageId;
+  for (const el of nodes) {
+    const id = el.dataset.channelMessage;
+    if (!id) continue;
+    if (el.getBoundingClientRect().top - containerTop <= 72) {
+      activeId = id;
+    } else {
+      break;
+    }
+  }
+  return activeId;
+}
+
 export function ChannelChatStream({
   locale,
   node,
@@ -172,9 +153,11 @@ export function ChannelChatStream({
   sending,
   narrow,
   listCollapsed,
+  chatSettingsOpen = false,
   onReturnToList,
   onExpandList,
   onOpenSettings,
+  onOpenChatSettings,
   onRetryConversations,
   onRetryLoad,
   onLoadEarlier,
@@ -184,29 +167,56 @@ export function ChannelChatStream({
   onOpenSession,
   onOpenNewTab,
   onCopyLink,
+  onCopyMessage,
 }: ChannelChatStreamProps) {
   const HostIconButton = useMemo(() => resolveIconButton(), []);
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<MeshChannelMessageItem | undefined>(undefined);
   const [contextMenu, setContextMenu] = useState<ChannelChatContextMenuState | undefined>(undefined);
+  const [activeMessageId, setActiveMessageId] = useState<string | undefined>(() => messages.at(-1)?.messageId);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | undefined>(undefined);
+
   const streamRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<MarkdownEditorHandle>(null);
+  const fallbackTextareaRef = useRef<HTMLTextAreaElement>(null);
   const lastConversationRef = useRef<string | undefined>(undefined);
   const lastMessageIdRef = useRef<string | undefined>(undefined);
+  const scrollRafRef = useRef<number | undefined>(undefined);
+  const jumpLockRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   const nodeId = node.nodeId;
   const isRemoteNode = !node.isSelf;
 
-  // Clear reply target when switching conversations.
+  const clearJumpLock = useCallback(() => {
+    if (jumpLockRef.current !== undefined) {
+      clearTimeout(jumpLockRef.current);
+      jumpLockRef.current = undefined;
+    }
+  }, []);
+
+  useEffect(() => () => {
+    clearJumpLock();
+    if (highlightTimerRef.current !== undefined) clearTimeout(highlightTimerRef.current);
+    if (scrollRafRef.current !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(scrollRafRef.current);
+    }
+  }, [clearJumpLock]);
+
   useEffect(() => {
     setReplyTo(undefined);
     setContextMenu(undefined);
-  }, [conversation?.conversationId]);
+    setHighlightedMessageId(undefined);
+    clearJumpLock();
+  }, [conversation?.conversationId, clearJumpLock]);
 
-  // Smoothly auto-scroll to bottom on conversation switch or new latest message.
   useEffect(() => {
     const el = streamRef.current;
-    if (!el || !conversation) return;
     const latestId = messages.at(-1)?.messageId;
+    if (!el || !conversation) {
+      setActiveMessageId(latestId);
+      return;
+    }
     const switched = lastConversationRef.current !== conversation.conversationId;
     const appended = latestId !== undefined && latestId !== lastMessageIdRef.current;
     lastConversationRef.current = conversation.conversationId;
@@ -217,21 +227,57 @@ export function ChannelChatStream({
       } else {
         el.scrollTop = el.scrollHeight;
       }
+      setActiveMessageId(latestId);
+    } else if (activeMessageId && !messages.some(item => item.messageId === activeMessageId)) {
+      setActiveMessageId(latestId);
     }
-  }, [conversation?.conversationId, messages]);
+  }, [conversation?.conversationId, messages, activeMessageId]);
+
+  const handleStreamScroll = useCallback(() => {
+    if (jumpLockRef.current !== undefined) return;
+    if (scrollRafRef.current !== undefined) return;
+    const measure = () => {
+      scrollRafRef.current = undefined;
+      const el = streamRef.current;
+      if (!el) return;
+      const next = resolveActiveChannelMessageId(el, messages);
+      if (next !== undefined) setActiveMessageId(next);
+    };
+    if (typeof requestAnimationFrame === "function") {
+      scrollRafRef.current = requestAnimationFrame(measure);
+    } else {
+      measure();
+    }
+  }, [messages]);
+
+  const jumpToMessage = useCallback((messageId: string) => {
+    setActiveMessageId(messageId);
+    setHighlightedMessageId(messageId);
+    if (highlightTimerRef.current !== undefined) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = undefined;
+      setHighlightedMessageId(current => (current === messageId ? undefined : current));
+    }, HIGHLIGHT_MS);
+
+    clearJumpLock();
+    jumpLockRef.current = setTimeout(() => {
+      jumpLockRef.current = undefined;
+    }, JUMP_LOCK_MS);
+
+    const container = streamRef.current;
+    if (!container) return;
+    const targetEl = Array.from(container.querySelectorAll<HTMLElement>("[data-channel-message]"))
+      .find(el => el.dataset.channelMessage === messageId);
+    const isLast = messages.at(-1)?.messageId === messageId;
+    targetEl?.scrollIntoView?.({ behavior: "smooth", block: isLast ? "end" : "center" });
+  }, [clearJumpLock, messages]);
 
   const messageMap = useMemo(
     () => new Map(messages.map(item => [item.messageId, item])),
     [messages],
   );
 
-  const resolveMessageLink = (message: MeshChannelMessageItem): {
-    readonly url?: string;
-    readonly bindingToken?: string;
-    readonly label: string;
-    readonly tooltip: string;
-    readonly origin?: "cli" | "binding" | "manual";
-  } | undefined => {
+  const resolveMessageLink = (message: MeshChannelMessageItem): ChannelMessageSourceLink | undefined => {
     const src = message.sourceSession;
     if (!src) return undefined;
     const targetNodeId = src.nodeId ?? nodeId;
@@ -273,10 +319,27 @@ export function ChannelChatStream({
         : isRemoteNode,
     });
 
+  const focusComposer = () => {
+    editorRef.current?.focus();
+    fallbackTextareaRef.current?.focus();
+  };
+
   const handleReplySelect = (message: MeshChannelMessageItem) => {
     setReplyTo(message);
-    textareaRef.current?.focus();
+    focusComposer();
   };
+
+  const handleCopyText = useCallback(async (text: string): Promise<boolean> => {
+    if (onCopyMessage) return onCopyMessage(text);
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clipboard || typeof clipboard.writeText !== "function") return false;
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [onCopyMessage]);
 
   const handleSubmit = async () => {
     const trimmed = draft.trim();
@@ -284,30 +347,29 @@ export function ChannelChatStream({
     const replyId = replyTo?.messageId;
     setDraft("");
     setReplyTo(undefined);
-    if (textareaRef.current) textareaRef.current.style.height = "";
+    if (fallbackTextareaRef.current) fallbackTextareaRef.current.style.height = "";
     const ok = await onSendMessage(trimmed, replyId);
     if (!ok) {
-      textareaRef.current?.focus();
+      focusComposer();
     }
   };
 
-  const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const native = event.nativeEvent as { isComposing?: boolean; keyCode?: number } | undefined;
-    if (native?.isComposing || native?.keyCode === 229) return;
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void handleSubmit();
-    }
-  };
-
-  const settingsLabel = copy(locale, "chat.open-settings");
+  const hasConversationChatSettings = Boolean(conversation && onOpenChatSettings);
+  const settingsLabel = copy(
+    locale,
+    hasConversationChatSettings ? "chat.open-chat-settings" : "chat.open-settings",
+  );
+  const handleHeaderSettingsClick = hasConversationChatSettings ? onOpenChatSettings! : onOpenSettings;
   const settingsButton = HostIconButton
     ? (
       <HostIconButton
         icon={<Icon name="host:settings" className="cxc-toolbar-icon" />}
         label={settingsLabel}
+        active={hasConversationChatSettings && chatSettingsOpen}
+        aria-pressed={hasConversationChatSettings ? chatSettingsOpen : undefined}
         data-channel-open-settings="true"
-        onClick={onOpenSettings}
+        data-channel-open-chat-settings={hasConversationChatSettings ? "true" : undefined}
+        onClick={handleHeaderSettingsClick}
       />
     )
     : (
@@ -316,8 +378,11 @@ export function ChannelChatStream({
         className="cxc-detail-icon-btn"
         aria-label={settingsLabel}
         title={settingsLabel}
+        aria-pressed={hasConversationChatSettings ? chatSettingsOpen : undefined}
+        data-active={hasConversationChatSettings && chatSettingsOpen ? "true" : undefined}
         data-channel-open-settings="true"
-        onClick={onOpenSettings}
+        data-channel-open-chat-settings={hasConversationChatSettings ? "true" : undefined}
+        onClick={handleHeaderSettingsClick}
       >
         <Icon name="host:settings" className="cxc-toolbar-icon" />
       </button>
@@ -336,7 +401,7 @@ export function ChannelChatStream({
     : null;
 
   const activeBindings = bindings.filter(binding => binding.state !== "archived").slice(0, 3);
-  const canSendNow = sendEnabled && !sending && draft.trim().length > 0 && conversation !== undefined;
+  const hasTimeline = messages.length > 0;
 
   const renderEmptyStage = () => {
     if (emptyStateKind === "offline") {
@@ -494,314 +559,151 @@ export function ChannelChatStream({
         : (
           <>
             <div
-              ref={streamRef}
-              className="cxc-chat-stream"
-              role="log"
-              aria-live="polite"
-              aria-busy={loading}
-              data-channel-chat-stream="true"
+              className="cxc-chat-body"
+              data-has-timeline={hasTimeline ? "true" : undefined}
+              data-timeline-narrow={hasTimeline && narrow ? "true" : undefined}
             >
-              {hasMoreEarlier
+              {hasTimeline
                 ? (
-                  <div className="cxc-chat-load-earlier">
-                    <Button
-                      variant="ghost"
-                      className="cxc-chat-load-earlier-btn"
-                      disabled={loadingEarlier}
-                      data-channel-load-earlier="true"
-                      onClick={onLoadEarlier}
-                    >
-                      {copy(locale, loadingEarlier ? "chat.loading-earlier" : "chat.load-earlier")}
-                    </Button>
-                  </div>
+                  <ChannelChatTimeline
+                    locale={locale}
+                    account={account}
+                    botDisplayName={botDisplayName}
+                    messages={messages}
+                    activeMessageId={activeMessageId ?? messages.at(-1)?.messageId}
+                    narrow={narrow}
+                    onSelectMessage={jumpToMessage}
+                  />
                 )
                 : null}
 
-              {messages.length === 0
-                ? (
-                  <div className="cxc-chat-stream-empty">
-                    <EmptyState
-                      title={copy(
-                        locale,
-                        loading
-                          ? "conversation.loading"
-                          : failed
-                          ? "conversation.failed"
-                          : "chat.messages.empty",
-                      )}
-                      description={!loading && !failed ? copy(locale, "chat.messages.empty.description") : undefined}
-                      action={failed
-                        ? <Button onClick={onRetryLoad}>{copy(locale, "configuration.retry")}</Button>
-                        : undefined}
-                    />
-                  </div>
-                )
-                : (
-                  <div className="cxc-chat-messages-list">
-                    {messages.map(message => {
-                      const outbound = message.direction === "outbound" || message.isBot;
-                      const author = outbound
-                        ? (message.senderName || botDisplayName || copy(locale, "chat.bot-label"))
-                        : (message.senderName || message.senderId || copy(locale, "conversation.received"));
-                      const repliedMessage = message.replyToMessageId
-                        ? messageMap.get(message.replyToMessageId)
-                        : undefined;
-                      const sourceLink = resolveMessageLink(message);
-                      const stateText = messageStateLabel(locale, message.state);
-                      const canReplyThis = sendEnabled && !message.optimistic;
-
-                      return (
-                        <article
-                          key={message.messageId}
-                          className="cxc-chat-msg-row"
-                          data-channel-message={message.messageId}
-                          data-direction={outbound ? "outbound" : "inbound"}
-                          data-optimistic={message.optimistic ? "true" : undefined}
-                          data-failed={message.localError || message.state === "failed" ? "true" : undefined}
-                          onContextMenu={event => {
-                            if (!sourceLink && !canReplyThis) return;
-                            event.preventDefault();
-                            setContextMenu({
-                              x: event.clientX,
-                              y: event.clientY,
-                              messageId: message.messageId,
-                              ...(sourceLink?.url === undefined ? {} : { deepLinkUrl: sourceLink.url }),
-                              ...(sourceLink?.bindingToken === undefined
-                                ? {}
-                                : { bindingToken: sourceLink.bindingToken }),
-                              canReply: canReplyThis,
-                            });
-                          }}
-                        >
-                          <div className="cxc-chat-msg-stack">
-                            <div className="cxc-chat-msg-meta">
-                              <span className="cxc-chat-msg-author">{author}</span>
-                              <time className="cxc-chat-msg-time" dateTime={message.occurredAt}>
-                                {formatChatMessageTime(message.occurredAt, locale)}
-                              </time>
-                              {stateText
-                                ? (
-                                  <span
-                                    className="cxc-chat-msg-state"
-                                    data-state={message.state}
-                                  >
-                                    {stateText}
-                                  </span>
-                                )
-                                : null}
-                            </div>
-
-                            <div className="cxc-chat-bubble-line">
-                              {outbound && canReplyThis
-                                ? (
-                                  <button
-                                    type="button"
-                                    className="cxc-chat-reply-btn"
-                                    aria-label={copy(locale, "chat.reply")}
-                                    title={copy(locale, "chat.reply")}
-                                    data-channel-reply-btn={message.messageId}
-                                    onClick={() => handleReplySelect(message)}
-                                  >
-                                    {copy(locale, "chat.reply")}
-                                  </button>
-                                )
-                                : null}
-
-                              <div
-                                className={outbound
-                                  ? "cxc-chat-bubble cxc-chat-bubble-outbound"
-                                  : "cxc-chat-bubble cxc-chat-bubble-inbound"}
-                              >
-                                {message.replyToMessageId
-                                  ? (
-                                    <div className="cxc-chat-bubble-quote" data-reply-to={message.replyToMessageId}>
-                                      {repliedMessage
-                                        ? `${
-                                          repliedMessage.senderName
-                                          || (repliedMessage.isBot
-                                            ? botDisplayName
-                                            : copy(locale, "conversation.received"))
-                                        }: ${truncateSnippet(repliedMessage.text, 56)}`
-                                        : copy(locale, "chat.reply.reference")}
-                                    </div>
-                                  )
-                                  : null}
-
-                                <div className="cxc-chat-bubble-text">
-                                  {message.text || copy(locale, "message.non-text")}
-                                </div>
-
-                                {sourceLink
-                                  ? (
-                                    <div className="cxc-chat-bubble-footer">
-                                      {sourceLink.url
-                                        ? (
-                                          <a
-                                            href={sourceLink.url}
-                                            className="cxc-chat-source-link"
-                                            title={sourceLink.tooltip}
-                                            data-channel-source-link="true"
-                                            data-source-origin={sourceLink.origin}
-                                            onClick={event => {
-                                              if (isModifiedLinkClick(event)) return;
-                                              event.preventDefault();
-                                              onOpenSession(sourceLink.url, sourceLink.bindingToken);
-                                            }}
-                                            onContextMenu={event => {
-                                              event.preventDefault();
-                                              event.stopPropagation();
-                                              setContextMenu({
-                                                x: event.clientX,
-                                                y: event.clientY,
-                                                messageId: message.messageId,
-                                                deepLinkUrl: sourceLink.url!,
-                                                ...(sourceLink.bindingToken === undefined
-                                                  ? {}
-                                                  : { bindingToken: sourceLink.bindingToken }),
-                                                canReply: canReplyThis,
-                                              });
-                                            }}
-                                          >
-                                            <span className="cxc-chat-source-arrow" aria-hidden="true">↗</span>
-                                            <span className="cxc-chat-source-label">{sourceLink.label}</span>
-                                          </a>
-                                        )
-                                        : (
-                                          <button
-                                            type="button"
-                                            className="cxc-chat-source-link"
-                                            title={sourceLink.tooltip}
-                                            data-channel-source-link="true"
-                                            data-source-origin={sourceLink.origin}
-                                            onClick={() => onOpenSession(undefined, sourceLink.bindingToken)}
-                                          >
-                                            <span className="cxc-chat-source-arrow" aria-hidden="true">↗</span>
-                                            <span className="cxc-chat-source-label">{sourceLink.label}</span>
-                                          </button>
-                                        )}
-                                    </div>
-                                  )
-                                  : null}
-                              </div>
-
-                              {!outbound && canReplyThis
-                                ? (
-                                  <button
-                                    type="button"
-                                    className="cxc-chat-reply-btn"
-                                    aria-label={copy(locale, "chat.reply")}
-                                    title={copy(locale, "chat.reply")}
-                                    data-channel-reply-btn={message.messageId}
-                                    onClick={() => handleReplySelect(message)}
-                                  >
-                                    {copy(locale, "chat.reply")}
-                                  </button>
-                                )
-                                : null}
-                            </div>
-
-                            {message.localError
-                              ? (
-                                <div className="cxc-chat-msg-error" role="alert" data-channel-msg-error="true">
-                                  <span>{message.localError}</span>
-                                  <button
-                                    type="button"
-                                    className="cxc-chat-msg-error-action"
-                                    onClick={() => onRetrySend(message)}
-                                  >
-                                    {copy(locale, "chat.send.retry")}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="cxc-chat-msg-error-action"
-                                    onClick={() => onDismissFailed(message.messageId)}
-                                  >
-                                    {copy(locale, "chat.send.dismiss")}
-                                  </button>
-                                </div>
-                              )
-                              : null}
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
-            </div>
-
-            <div className="cxc-chat-composer-wrap">
               <div
-                className="cxc-chat-composer-card"
-                data-channel-chat-composer="true"
-                data-disabled={!sendEnabled ? "true" : undefined}
+                ref={streamRef}
+                className="cxc-chat-stream"
+                role="log"
+                aria-live="polite"
+                aria-busy={loading}
+                data-channel-chat-stream="true"
+                onScroll={handleStreamScroll}
+                onWheel={clearJumpLock}
+                onPointerDown={clearJumpLock}
+                onTouchStart={clearJumpLock}
               >
-                {replyTo
+                {hasMoreEarlier
                   ? (
-                    <div className="cxc-chat-reply-bar" data-channel-reply-bar="true">
-                      <span className="cxc-chat-reply-bar-text">
-                        <strong>
-                          {formatCopy(locale, "chat.reply.preview", {
-                            sender: replyTo.senderName
-                              || (replyTo.isBot ? botDisplayName : copy(locale, "conversation.received")),
-                          })}
-                        </strong>
-                        {": "}
-                        {truncateSnippet(replyTo.text || copy(locale, "message.non-text"))}
-                      </span>
-                      <button
-                        type="button"
-                        className="cxc-chat-reply-cancel"
-                        aria-label={copy(locale, "chat.reply.cancel")}
-                        title={copy(locale, "chat.reply.cancel")}
-                        onClick={() => setReplyTo(undefined)}
+                    <div className="cxc-chat-load-earlier">
+                      <Button
+                        variant="ghost"
+                        className="cxc-chat-load-earlier-btn"
+                        disabled={loadingEarlier}
+                        data-channel-load-earlier="true"
+                        onClick={onLoadEarlier}
                       >
-                        <Icon name="host:close" className="cxc-chat-reply-cancel-icon" />
-                      </button>
+                        {copy(locale, loadingEarlier ? "chat.loading-earlier" : "chat.load-earlier")}
+                      </Button>
                     </div>
                   )
                   : null}
 
-                <textarea
-                  ref={textareaRef}
-                  className="cxc-chat-composer-input"
-                  rows={2}
-                  value={draft}
-                  disabled={!sendEnabled}
-                  placeholder={sendEnabled
-                    ? formatCopy(locale, "chat.composer.placeholder", { bot: botDisplayName })
-                    : copy(locale, sendDisabledReason ?? "chat.composer.disabled")}
-                  aria-label={formatCopy(locale, "chat.composer.placeholder", { bot: botDisplayName })}
-                  data-channel-chat-input="true"
-                  onChange={event => {
-                    setDraft(event.target.value);
-                    const target = event.target;
-                    target.style.height = "auto";
-                    target.style.height = `${Math.min(target.scrollHeight, 160)}px`;
-                  }}
-                  onKeyDown={handleTextareaKeyDown}
-                />
-
-                <div className="cxc-chat-composer-footer">
-                  <div className="cxc-chat-composer-identity" data-channel-bot-identity="true">
-                    <BotIdentityMiniAvatar account={account} />
-                    <span className="cxc-chat-composer-identity-text">
-                      {sendEnabled
-                        ? formatCopy(locale, "chat.composer.identity", { bot: botDisplayName })
-                        : copy(locale, sendDisabledReason ?? "chat.composer.disabled")}
-                    </span>
-                  </div>
-                  <Button
-                    variant="primary"
-                    className="cxc-chat-send-btn"
-                    disabled={!canSendNow}
-                    data-channel-chat-send="true"
-                    onClick={() => void handleSubmit()}
-                  >
-                    {copy(locale, sending ? "chat.composer.sending" : "chat.composer.send")}
-                  </Button>
-                </div>
+                {messages.length === 0
+                  ? (
+                    <div className="cxc-chat-stream-empty">
+                      <EmptyState
+                        title={copy(
+                          locale,
+                          loading
+                            ? "conversation.loading"
+                            : failed
+                            ? "conversation.failed"
+                            : "chat.messages.empty",
+                        )}
+                        description={!loading && !failed ? copy(locale, "chat.messages.empty.description") : undefined}
+                        action={failed
+                          ? <Button onClick={onRetryLoad}>{copy(locale, "configuration.retry")}</Button>
+                          : undefined}
+                      />
+                    </div>
+                  )
+                  : (
+                    <div className="cxc-chat-messages-list">
+                      {messages.map(message => {
+                        const repliedMessage = message.replyToMessageId
+                          ? messageMap.get(message.replyToMessageId)
+                          : undefined;
+                        const sourceLink = resolveMessageLink(message);
+                        const canReplyThis = sendEnabled && !message.optimistic;
+                        return (
+                          <ChannelChatMessageRow
+                            key={message.messageId}
+                            locale={locale}
+                            account={account}
+                            botDisplayName={botDisplayName}
+                            message={message}
+                            repliedMessage={repliedMessage}
+                            sourceLink={sourceLink}
+                            highlighted={highlightedMessageId === message.messageId}
+                            canReply={canReplyThis}
+                            onReply={handleReplySelect}
+                            onCopyText={handleCopyText}
+                            onRetrySend={onRetrySend}
+                            onDismissFailed={onDismissFailed}
+                            onOpenSession={onOpenSession}
+                            onContextMenu={event => {
+                              const hasCopy = message.text.trim() !== "";
+                              if (!sourceLink && !canReplyThis && !hasCopy) return;
+                              event.preventDefault();
+                              setContextMenu({
+                                x: event.clientX,
+                                y: event.clientY,
+                                messageId: message.messageId,
+                                ...(hasCopy ? { messageText: message.text } : {}),
+                                ...(sourceLink?.url === undefined ? {} : { deepLinkUrl: sourceLink.url }),
+                                ...(sourceLink?.bindingToken === undefined
+                                  ? {}
+                                  : { bindingToken: sourceLink.bindingToken }),
+                                canReply: canReplyThis,
+                              });
+                            }}
+                            onSourceLinkContextMenu={event => {
+                              if (!sourceLink?.url) return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              const hasCopy = message.text.trim() !== "";
+                              setContextMenu({
+                                x: event.clientX,
+                                y: event.clientY,
+                                messageId: message.messageId,
+                                ...(hasCopy ? { messageText: message.text } : {}),
+                                deepLinkUrl: sourceLink.url,
+                                ...(sourceLink.bindingToken === undefined
+                                  ? {}
+                                  : { bindingToken: sourceLink.bindingToken }),
+                                canReply: canReplyThis,
+                              });
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
               </div>
             </div>
+
+            <ChannelChatComposer
+              locale={locale}
+              account={account}
+              botDisplayName={botDisplayName}
+              value={draft}
+              onValueChange={setDraft}
+              onSubmit={handleSubmit}
+              sendEnabled={sendEnabled}
+              sendDisabledReason={sendDisabledReason}
+              sending={sending}
+              replyTo={replyTo}
+              onCancelReply={() => setReplyTo(undefined)}
+              editorRef={editorRef}
+              fallbackTextareaRef={fallbackTextareaRef}
+            />
           </>
         )}
 
@@ -812,6 +714,9 @@ export function ChannelChatStream({
         onOpenSource={onOpenSession}
         onOpenNewTab={onOpenNewTab}
         onCopyLink={onCopyLink}
+        onCopyMessage={text => {
+          void handleCopyText(text);
+        }}
         onReply={messageId => {
           const target = messageMap.get(messageId);
           if (target) handleReplySelect(target);
