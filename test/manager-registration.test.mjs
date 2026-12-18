@@ -578,7 +578,7 @@ test("an explicit standard v15 facade retains the existing settings and creation
     apply(ctx);
     assert.ok(routes.has("create") && routes.has("policy") && routes.has("preferences-defaults"));
     assert.ok(commands.has("open-create") && commands.has("configure-policy"));
-    assert.deepEqual(pages.get("settings").headerActions.map(item => item.id), ["policy", "create"]);
+    assert.deepEqual(pages.get("settings").headerActions.map(item => item.id), ["search", "create", "policy"]);
   } finally {
     for (const dispose of effects.reverse()) dispose();
   }

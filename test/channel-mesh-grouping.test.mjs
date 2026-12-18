@@ -371,7 +371,7 @@ test("remote Mesh mutation helpers send exact endpoints, methods, and payloads",
   assert.equal(requests[3].url, "/api/mesh/nodes/node-gear/channels/connections/conn-new-1/logs?limit=10");
 });
 
-test("ChannelSidebar renders flat list for 1 device and collapsible device groups with counts and '+' for >= 2 devices", () => {
+test("ChannelSidebar renders compact directory tree for >= 2 devices (no count pills) and flat tree for 1 device", () => {
   const flatHtml = renderToStaticMarkup(
     createElement(ChannelSidebar, {
       accounts: [localAccount],
@@ -392,6 +392,7 @@ test("ChannelSidebar renders flat list for 1 device and collapsible device group
     }),
   );
   assert.doesNotMatch(flatHtml, /data-device-group=/);
+  assert.doesNotMatch(flatHtml, /data-channel-sidebar-search="true"/);
   assert.match(flatHtml, /CordisX Channel 联调/);
 
   const groupedHtml = renderToStaticMarkup(
@@ -420,6 +421,9 @@ test("ChannelSidebar renders flat list for 1 device and collapsible device group
   assert.match(groupedHtml, /data-device-group="node-local"/);
   assert.match(groupedHtml, /data-device-group="node-gear"/);
   assert.match(groupedHtml, /data-device-group="node-offline"/);
+  assert.match(groupedHtml, /data-icon="host:monitor"/);
+  assert.match(groupedHtml, /data-icon="host:cluster"/);
+  assert.doesNotMatch(groupedHtml, /data-device-count=/);
   assert.match(groupedHtml, /本机 · MacBook/);
   assert.match(groupedHtml, /gear-dev/);
   assert.match(groupedHtml, /二介/);

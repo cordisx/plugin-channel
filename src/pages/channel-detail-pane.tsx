@@ -1,7 +1,8 @@
 import type { ChannelManagerSnapshotV3 } from "@cordisx/protocol/channel-manager/v2";
 import type { ChannelManagerAccountV4, ChannelManagerSnapshotV4 } from "@cordisx/protocol/channel-manager/v3";
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from "cordisx/react";
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "cordisx/react";
 import { Button, Icon, type IconName, IdentityVisual, StatusBadge } from "cordisx/ui";
+import { resolveIconButton } from "../host-workspace.js";
 import { copy, type CopyKey } from "../locales.js";
 import { operationFence, stateLabel } from "../model.js";
 import { notifyResult } from "../notifications.js";
@@ -57,6 +58,7 @@ export function ChannelDetailPane({
   deviceLabel,
 }: ChannelDetailPaneProps) {
   const { locale, manager } = pageProps;
+  const HostIconButton = useMemo(() => resolveIconButton(), []);
   const panelId = useId();
   const tabRefs = useRef(new Map<ChannelDetailTab, HTMLButtonElement>());
   const [busy, setBusy] = useState(false);
@@ -107,30 +109,47 @@ export function ChannelDetailPane({
   };
 
   const leadingNavButton = narrow
-    ? (
-      <button
-        type="button"
-        className="cxc-detail-icon-btn"
-        aria-label={copy(locale, "sidebar.back")}
-        title={copy(locale, "sidebar.back")}
-        onClick={onReturnToList}
-      >
-        <Icon name="host:back" className="cxc-toolbar-icon" />
-      </button>
-    )
+    ? HostIconButton
+      ? (
+        <HostIconButton
+          icon={<Icon name="host:back" className="cxc-toolbar-icon" />}
+          label={copy(locale, "sidebar.back")}
+          onClick={onReturnToList}
+        />
+      )
+      : (
+        <button
+          type="button"
+          className="cxc-detail-icon-btn"
+          aria-label={copy(locale, "sidebar.back")}
+          title={copy(locale, "sidebar.back")}
+          onClick={onReturnToList}
+        >
+          <Icon name="host:back" className="cxc-toolbar-icon" />
+        </button>
+      )
     : listCollapsed
-    ? (
-      <button
-        type="button"
-        className="cxc-detail-icon-btn"
-        aria-label={copy(locale, "sidebar.expand")}
-        title={copy(locale, "sidebar.expand")}
-        aria-expanded="false"
-        onClick={onExpandList}
-      >
-        <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
-      </button>
-    )
+    ? HostIconButton
+      ? (
+        <HostIconButton
+          icon={<Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />}
+          label={copy(locale, "sidebar.expand")}
+          aria-expanded="false"
+          onClick={onExpandList}
+        />
+      )
+      : (
+        <button
+          type="button"
+          className="cxc-detail-icon-btn"
+          aria-label={copy(locale, "sidebar.expand")}
+          title={copy(locale, "sidebar.expand")}
+          aria-expanded="false"
+          onClick={onExpandList}
+        >
+          <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
+        </button>
+      )
     : null;
 
   if (account === undefined) {

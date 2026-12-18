@@ -1,14 +1,15 @@
 import type { ChannelManagerV2 } from "@cordisx/protocol/channel-manager/v2";
 import type { CordisXReactPageProps, NotificationsV1 } from "cordisx/contracts";
+import type { ChannelConversationCatalog } from "./conversation-catalog.js";
+import type { ChannelHeaderBridge } from "./host-workspace.js";
 import { ChannelConfiguration } from "./pages/configuration.js";
+import { ChannelConversationDetail } from "./pages/conversation-detail.js";
 import { ChannelCreate } from "./pages/create.js";
 import { ChannelList } from "./pages/list.js";
 import { ChannelLogs } from "./pages/logs.js";
+import { ChannelPolicy } from "./pages/policy.js";
 import { ChannelRuntime } from "./pages/runtime.js";
 import { ChannelSessions } from "./pages/sessions.js";
-import { ChannelPolicy } from "./pages/policy.js";
-import type { ChannelConversationCatalog } from "./conversation-catalog.js";
-import { ChannelConversationDetail } from "./pages/conversation-detail.js";
 import { channelSettingsSection } from "./settings.js";
 
 export function createChannelPage(
@@ -18,6 +19,8 @@ export function createChannelPage(
   summaryAvailable = false,
   snapshotOnly = false,
   configurationOnly = false,
+  headerBridge?: ChannelHeaderBridge,
+  hasHostSearchAction = false,
 ) {
   return function ChannelPage(props: CordisXReactPageProps) {
     const shared = {
@@ -29,6 +32,8 @@ export function createChannelPage(
       configurationOnly,
       conversations,
       locale: props.localization.getSnapshot().locale,
+      hasHostSearchAction,
+      ...(headerBridge === undefined ? {} : { headerBridge }),
     };
     const settingsSection = channelSettingsSection(props.routeId);
     if (settingsSection) return <ChannelPolicy key={props.routeId} {...shared} settingsSection={settingsSection} />;

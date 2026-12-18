@@ -1,4 +1,6 @@
-import type { createElement } from "cordisx/react";
+import type { BrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
+import type { CordisXCommands, CordisXLocalizedText } from "cordisx/contracts";
+import type { ButtonHTMLAttributes, createElement, HTMLAttributes, ReactNode, Ref } from "cordisx/react";
 import * as cordisxUi from "cordisx/ui";
 
 type HostElement = ReturnType<typeof createElement>;
@@ -29,10 +31,160 @@ export interface HostWorkspaceColumnsProps {
 
 export type HostWorkspaceColumnsComponent = (props: HostWorkspaceColumnsProps) => HostElement;
 
-const WORKSPACE_COLUMNS_KEY = ["Workspace", "Columns"].join("");
+export interface HostIconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "color"> {
+  readonly icon: ReactNode;
+  readonly label: string;
+  readonly description?: string;
+  readonly active?: boolean;
+  readonly tone?: "default" | "primary" | "danger";
+  readonly size?: "small" | "medium";
+  readonly statusDot?: "ready" | "warning" | "error" | "muted";
+  readonly ref?: Ref<HTMLButtonElement>;
+}
 
-/** Feature-detect the Host WorkspaceColumns primitive while keeping older Hosts on CSS fallback. */
+export type HostIconButtonComponent = (props: HostIconButtonProps) => HostElement;
+
+export interface HostBrandIconProps extends HTMLAttributes<HTMLSpanElement> {
+  readonly kind: "runtime" | "provider" | "model";
+  readonly id?: string;
+  readonly label?: string;
+  readonly icon?: BrandIconV1;
+  readonly size?: 14 | 16 | 18 | 20;
+}
+
+export type HostBrandIconComponent = (props: HostBrandIconProps) => HostElement;
+
+export interface HostNavTreeProps extends HTMLAttributes<HTMLDivElement> {
+  readonly children?: ReactNode;
+}
+
+export interface HostNavTreeGroupProps extends Omit<HTMLAttributes<HTMLDivElement>, "id"> {
+  readonly id: string;
+  readonly label: ReactNode;
+  readonly icon?: ReactNode;
+  readonly expanded: boolean;
+  readonly onExpandedChange: (expanded: boolean) => void;
+  readonly active?: boolean;
+  readonly actions?: ReactNode;
+  readonly toggleLabel?: string;
+  readonly children?: ReactNode;
+}
+
+export interface HostNavTreeItemProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "onSelect"> {
+  readonly label: ReactNode;
+  readonly icon?: ReactNode;
+  readonly active?: boolean;
+  readonly trailing?: ReactNode;
+  readonly onSelect?: () => void;
+  readonly ref?: Ref<HTMLButtonElement>;
+}
+
+export interface HostNavTreePrimitives {
+  readonly NavTree: (props: HostNavTreeProps) => HostElement;
+  readonly NavTreeGroup: (props: HostNavTreeGroupProps) => HostElement;
+  readonly NavTreeItem: (props: HostNavTreeItemProps) => HostElement;
+}
+
+function resolveUiExport<T>(name: string): T | undefined {
+  const candidate = Reflect.get(cordisxUi, name);
+  return typeof candidate === "function" ? (candidate as T) : undefined;
+}
+
+/** Feature-detect Host WorkspaceColumns while keeping older Hosts on CSS fallback. */
 export function resolveWorkspaceColumns(): HostWorkspaceColumnsComponent | undefined {
-  const candidate = Reflect.get(cordisxUi, WORKSPACE_COLUMNS_KEY);
-  return typeof candidate === "function" ? (candidate as HostWorkspaceColumnsComponent) : undefined;
+  return resolveUiExport<HostWorkspaceColumnsComponent>(["Workspace", "Columns"].join(""));
+}
+
+/** Feature-detect Host IconButton while preserving fallback on older Hosts. */
+export function resolveIconButton(): HostIconButtonComponent | undefined {
+  return resolveUiExport<HostIconButtonComponent>(["Icon", "Button"].join(""));
+}
+
+/** Feature-detect Host BrandIcon while preserving fallback on older Hosts. */
+export function resolveBrandIcon(): HostBrandIconComponent | undefined {
+  return resolveUiExport<HostBrandIconComponent>(["Brand", "Icon"].join(""));
+}
+
+/** Feature-detect Host NavTree directory-tree primitives while preserving fallback on older Hosts. */
+export function resolveNavTree(): HostNavTreePrimitives | undefined {
+  const NavTree = resolveUiExport<HostNavTreePrimitives["NavTree"]>(["Nav", "Tree"].join(""));
+  const NavTreeGroup = resolveUiExport<HostNavTreePrimitives["NavTreeGroup"]>(["Nav", "Tree", "Group"].join(""));
+  const NavTreeItem = resolveUiExport<HostNavTreePrimitives["NavTreeItem"]>(["Nav", "Tree", "Item"].join(""));
+  if (NavTree && NavTreeGroup && NavTreeItem) {
+    return { NavTree, NavTreeGroup, NavTreeItem };
+  }
+  return undefined;
+}
+
+export interface ChannelHeaderHandlers {
+  readonly toggleSearch: () => void;
+  readonly openCreate?: () => boolean;
+}
+
+export interface ChannelHeaderBridge {
+  readonly bind: (handlers: ChannelHeaderHandlers) => () => void;
+  readonly tryOpenCreate: () => boolean;
+  readonly dispose: () => void;
+}
+
+function disposeRegistration(handle: unknown): void {
+  if (typeof handle === "function") {
+    (handle as () => void)();
+  } else if (handle && typeof handle === "object" && typeof Reflect.get(handle, "dispose") === "function") {
+    (Reflect.get(handle, "dispose") as () => void).call(handle);
+  }
+}
+
+/** Bridge Host-rendered `toggle-search` (and optional embedded create) commands to the mounted Channel workspace. */
+export function createChannelHeaderBridge(
+  commands: Pick<CordisXCommands, "register"> | undefined,
+  searchTitle: CordisXLocalizedText,
+): ChannelHeaderBridge {
+  let disposed = false;
+  let activeToken: symbol | undefined;
+  let handlers: ChannelHeaderHandlers | undefined;
+  let searchDisposer: unknown;
+
+  const disposeSearchCommand = () => {
+    disposeRegistration(searchDisposer);
+    searchDisposer = undefined;
+  };
+
+  return {
+    bind(nextHandlers) {
+      if (disposed) return () => undefined;
+      const token = Symbol("channel-header");
+      activeToken = token;
+      handlers = nextHandlers;
+      if (commands && searchDisposer === undefined) {
+        try {
+          searchDisposer = commands.register(
+            { id: "toggle-search", title: searchTitle },
+            () => {
+              if (!disposed) handlers?.toggleSearch();
+            },
+          );
+        } catch {
+          searchDisposer = undefined;
+        }
+      }
+      return () => {
+        if (activeToken !== token) return;
+        activeToken = undefined;
+        handlers = undefined;
+        disposeSearchCommand();
+      };
+    },
+    tryOpenCreate() {
+      if (disposed || !handlers?.openCreate) return false;
+      return handlers.openCreate();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      activeToken = undefined;
+      handlers = undefined;
+      disposeSearchCommand();
+    },
+  };
 }

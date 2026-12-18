@@ -28,6 +28,7 @@ export const CHANNEL_CONNECTION_STATES = [
 ] as const;
 
 const SELECTION_STORAGE_KEY = "cordisx.channel.workspace.selection/v1";
+const COLLAPSED_DEVICES_STORAGE_KEY = "cordisx.channel.workspace.collapsed-devices/v1";
 
 export interface StoredChannelSelection {
   readonly nodeId?: string;
@@ -244,6 +245,41 @@ export function writeStoredSelection(
   try {
     const target = storage ?? (typeof globalThis.sessionStorage !== "undefined" ? globalThis.sessionStorage : null);
     target?.setItem(SELECTION_STORAGE_KEY, JSON.stringify(selection));
+  } catch {
+    // Ignore storage unavailability in private/sandboxed environments.
+  }
+}
+
+export function readCollapsedDevices(
+  storage?: Pick<Storage, "getItem"> | null,
+): Readonly<Record<string, boolean>> {
+  try {
+    const target = storage ?? (typeof globalThis.sessionStorage !== "undefined" ? globalThis.sessionStorage : null);
+    const raw = target?.getItem(COLLAPSED_DEVICES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    const result: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value === true) result[key] = true;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function writeCollapsedDevices(
+  collapsed: Readonly<Record<string, boolean>>,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const target = storage ?? (typeof globalThis.sessionStorage !== "undefined" ? globalThis.sessionStorage : null);
+    const compacted: Record<string, true> = {};
+    for (const [key, value] of Object.entries(collapsed)) {
+      if (value) compacted[key] = true;
+    }
+    target?.setItem(COLLAPSED_DEVICES_STORAGE_KEY, JSON.stringify(compacted));
   } catch {
     // Ignore storage unavailability in private/sandboxed environments.
   }

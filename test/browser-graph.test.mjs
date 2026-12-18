@@ -6,7 +6,7 @@ import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 
-function createStubUiRuntime(includeWorkspaceColumns) {
+function createStubUiRuntime(includeModernPrimitives) {
   const { createElement } = React;
   const ui = {
     Button: ({ children, ...rest }) => createElement("button", { type: "button", ...rest }, children),
@@ -33,7 +33,7 @@ function createStubUiRuntime(includeWorkspaceColumns) {
     StatusBadge: ({ tone, children }) => createElement("span", { "data-badge-tone": tone }, children),
     Text: ({ as = "span", children, ...rest }) => createElement(as, rest, children),
   };
-  if (includeWorkspaceColumns) {
+  if (includeModernPrimitives) {
     ui.WorkspaceColumns = props =>
       createElement(
         "div",
@@ -43,6 +43,38 @@ function createStubUiRuntime(includeWorkspaceColumns) {
         },
         props.middle,
         props.main,
+      );
+    ui.IconButton = ({ icon, label, active, ...rest }) =>
+      createElement("button", {
+        type: "button",
+        "data-host-icon-button": "true",
+        "aria-label": label,
+        "data-active": active ? "true" : undefined,
+        ...rest,
+      }, icon);
+    ui.BrandIcon = ({ kind, id, size }) =>
+      createElement("span", {
+        "data-host-brand-icon": "true",
+        "data-brand-kind": kind,
+        "data-brand-id": id,
+        "data-size": size,
+      });
+    ui.NavTree = ({ children, ...rest }) => createElement("div", { "data-host-nav-tree": "true", ...rest }, children);
+    ui.NavTreeGroup = ({ id, label, icon, expanded, actions, children, ...rest }) =>
+      createElement(
+        "div",
+        { "data-host-nav-tree-group": id, "data-expanded": String(expanded), ...rest },
+        icon,
+        label,
+        actions,
+        children,
+      );
+    ui.NavTreeItem = ({ label, icon, active, ...rest }) =>
+      createElement(
+        "button",
+        { type: "button", "data-host-nav-tree-item": "true", "data-active": active ? "true" : undefined, ...rest },
+        icon,
+        label,
       );
   }
   return {
@@ -136,23 +168,26 @@ test("the indexed browser graph keeps Channel styles in verified initial resourc
   assert.equal(`sha256:${createHash("sha256").update(css).digest("hex")}`, sheet.digest);
   assert.match(css.toString("utf8"), /\.cxc-channel-react\s*\{/);
   assert.match(css.toString("utf8"), /\.cxc-workspace-root\s*\{/);
-  assert.match(css.toString("utf8"), /\.cxc-device-group\s*\{/);
+  assert.match(css.toString("utf8"), /\.cxc-tree-fallback\s*\{/);
+  assert.match(css.toString("utf8"), /\.cxc-list-search-panel\s*\{/);
   assert.match(css.toString("utf8"), /display\s*:\s*flex/);
   const graphModule = await readFile(new URL(artifact.entry, root), "utf8");
   // The same entry retains a fallback for older Hosts that bundle it as an IIFE.
   assert.ok(/\.cxc-channel-react\s*\{/.test(graphModule), "graph retains the embedded Host CSS fallback");
   assert.ok(graphModule.includes("import.meta.url"), "graph can distinguish native module loading");
-  assert.match(
-    graphModule,
-    /\.ui\.WorkspaceColumns\b/,
-    "browser graph must expose Host WorkspaceColumns from shared cordisx/ui runtime",
-  );
+  for (const symbol of ["WorkspaceColumns", "IconButton", "BrandIcon", "NavTree", "NavTreeGroup", "NavTreeItem"]) {
+    assert.match(
+      graphModule,
+      new RegExp(`\\.ui\\.${symbol}\\b`),
+      `browser graph must expose Host ${symbol} from shared cordisx/ui runtime`,
+    );
+  }
   const legacyModule = await readFile(new URL("../dist/channel.js", import.meta.url), "utf8");
   assert.match(legacyModule, /\.cxc-channel-react\s*\{/);
   assert.match(legacyModule, /jsx\d*\("style"/);
 });
 
-test("the built browser graph uses Host WorkspaceColumns without duplicate sidebar header and falls back cleanly", async () => {
+test("the built browser graph uses Host WorkspaceColumns and NavTree without duplicate header or embedded search bar", async () => {
   const previousRuntime = globalThis.__cordisxSharedReactRuntime;
   const moduleUrl = new URL("../dist/browser/module.js", import.meta.url);
   try {
@@ -161,15 +196,22 @@ test("the built browser graph uses Host WorkspaceColumns without duplicate sideb
     const hostedHtml = renderBuiltSettingsPage(hostedMod.apply);
     assert.match(hostedHtml, /data-host-workspace-columns="true"/);
     assert.match(hostedHtml, /data-middle-collapsible="true"/);
+    assert.match(hostedHtml, /data-host-nav-tree="true"/);
+    assert.match(hostedHtml, /data-host-nav-tree-item="true"/);
+    assert.match(hostedHtml, /data-host-brand-icon="true"/);
     assert.doesNotMatch(hostedHtml, /class="cxc-sidebar-header"/);
+    assert.doesNotMatch(hostedHtml, /data-channel-sidebar-search="true"/);
     assert.doesNotMatch(hostedHtml, /class="cxc-workspace"/);
 
     globalThis.__cordisxSharedReactRuntime = createStubUiRuntime(false);
     const fallbackMod = await import(`${moduleUrl.href}?without-workspace-columns`);
     const fallbackHtml = renderBuiltSettingsPage(fallbackMod.apply);
     assert.doesNotMatch(fallbackHtml, /data-host-workspace-columns="true"/);
+    assert.doesNotMatch(fallbackHtml, /data-host-nav-tree="true"/);
     assert.match(fallbackHtml, /class="cxc-workspace"/);
     assert.match(fallbackHtml, /class="cxc-sidebar-header"/);
+    assert.match(fallbackHtml, /class="cxc-tree-fallback"/);
+    assert.match(fallbackHtml, /data-icon="search"/);
     assert.match(fallbackHtml, /data-icon="host:sidebar-collapse"/);
   } finally {
     if (previousRuntime === undefined) delete globalThis.__cordisxSharedReactRuntime;

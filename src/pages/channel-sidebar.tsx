@@ -1,6 +1,14 @@
+import type { BrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
-import { type KeyboardEvent, useRef, useState } from "cordisx/react";
-import { Button, Icon, IdentityVisual, SearchField, Select } from "cordisx/ui";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "cordisx/react";
+import { Button, Icon, SearchField, Select } from "cordisx/ui";
+import {
+  type HostBrandIconComponent,
+  type HostIconButtonComponent,
+  resolveBrandIcon,
+  resolveIconButton,
+  resolveNavTree,
+} from "../host-workspace.js";
 import { copy } from "../locales.js";
 import { formatDeviceGroupLabel, type MeshChannelNode } from "../mesh-channels.js";
 import { channelPlatformIcon } from "../platform-icons.js";
@@ -11,7 +19,9 @@ import {
   connectionStatusTone,
   connectionSummaryText,
   type FilteredDeviceGroup,
+  readCollapsedDevices,
   selectionKey,
+  writeCollapsedDevices,
 } from "../workspace-model.js";
 
 export interface ChannelSidebarProps {
@@ -26,6 +36,8 @@ export interface ChannelSidebarProps {
   readonly onQueryChange: (next: string) => void;
   readonly stateFilter: ChannelStateFilter;
   readonly onStateFilterChange: (next: ChannelStateFilter) => void;
+  readonly searchOpen?: boolean | undefined;
+  readonly onSearchOpenChange?: ((open: boolean) => void) | undefined;
   readonly headerHosted: boolean;
   readonly canCreate: boolean;
   readonly onCreate?: ((nodeId?: string) => void) | undefined;
@@ -43,6 +55,144 @@ interface FlatRowEntry {
   readonly account: ChannelManagerAccountV4;
 }
 
+function rasterDataUrl(mediaType: string, data: string): string {
+  return `data:${mediaType};base64,${data}`;
+}
+
+function ConnectionLeafVisual({
+  account,
+  HostBrandIcon,
+}: {
+  readonly account: ChannelManagerAccountV4;
+  readonly HostBrandIcon: HostBrandIconComponent | undefined;
+}) {
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const avatar = account.accountAvatar;
+  const showAvatar = avatar !== undefined && !avatarFailed;
+  const platformIcon: BrandIconV1 = channelPlatformIcon(account.adapterKind);
+  const tone = connectionStatusTone(account);
+
+  const glyph = showAvatar
+    ? (
+      <img
+        className="cxc-tree-avatar"
+        src={rasterDataUrl(avatar.mediaType, avatar.data)}
+        alt=""
+        draggable={false}
+        onError={() => setAvatarFailed(true)}
+      />
+    )
+    : HostBrandIcon
+    ? <HostBrandIcon kind="provider" id={account.adapterKind} icon={platformIcon} size={16} />
+    : typeof platformIcon === "string"
+    ? <Icon name={platformIcon} className="cxc-tree-glyph" />
+    : (
+      <img
+        className="cxc-tree-platform-img"
+        src={rasterDataUrl(platformIcon.image.mediaType, platformIcon.image.data)}
+        alt=""
+        draggable={false}
+      />
+    );
+
+  return (
+    <span className="cxc-tree-visual">
+      {glyph}
+      <span className="cxc-tree-status-dot" data-tone={tone} aria-hidden="true" />
+    </span>
+  );
+}
+
+function DeviceFolderVisual({
+  node,
+  locale,
+}: {
+  readonly node: MeshChannelNode;
+  readonly locale: string;
+}) {
+  return (
+    <span className="cxc-tree-visual" data-device-visual="true">
+      <Icon name={node.isSelf ? "host:monitor" : "host:cluster"} className="cxc-tree-glyph" />
+      <span
+        className="cxc-tree-status-dot"
+        data-online={node.online ? "true" : "false"}
+        title={copy(locale, node.online ? "device.online" : "device.offline")}
+        aria-hidden="true"
+      />
+    </span>
+  );
+}
+
+function ToolbarIconAction({
+  HostIconButton,
+  icon,
+  label,
+  className,
+  active,
+  disabled,
+  ariaExpanded,
+  ariaPressed,
+  dataFilterActive,
+  dataDeviceAdd,
+  title,
+  onClick,
+  onPointerDown,
+}: {
+  readonly HostIconButton: HostIconButtonComponent | undefined;
+  readonly icon: ReactNode;
+  readonly label: string;
+  readonly className?: string;
+  readonly active?: boolean;
+  readonly disabled?: boolean;
+  readonly ariaExpanded?: boolean;
+  readonly ariaPressed?: boolean;
+  readonly dataFilterActive?: boolean;
+  readonly dataDeviceAdd?: string;
+  readonly title?: string;
+  readonly onClick: (event: { stopPropagation: () => void }) => void;
+  readonly onPointerDown?: (event: { stopPropagation: () => void }) => void;
+}) {
+  const sharedData = {
+    ...(dataFilterActive ? { "data-filter-active": "true" } : {}),
+    ...(dataDeviceAdd === undefined ? {} : { "data-device-add": dataDeviceAdd }),
+  };
+
+  if (HostIconButton) {
+    return (
+      <HostIconButton
+        icon={icon}
+        label={label}
+        {...(title === undefined ? {} : { title })}
+        {...(className === undefined ? {} : { className })}
+        {...(active ? { active: true } : {})}
+        {...(disabled ? { disabled: true } : {})}
+        {...(ariaExpanded === undefined ? {} : { "aria-expanded": ariaExpanded })}
+        {...(ariaPressed === undefined ? {} : { "aria-pressed": ariaPressed })}
+        {...sharedData}
+        onPointerDown={onPointerDown}
+        onClick={onClick}
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className={className ? `cxc-sidebar-icon-btn ${className}` : "cxc-sidebar-icon-btn"}
+      aria-label={label}
+      title={title ?? label}
+      disabled={disabled}
+      aria-expanded={ariaExpanded}
+      aria-pressed={ariaPressed}
+      {...sharedData}
+      onPointerDown={onPointerDown}
+      onClick={onClick}
+    >
+      {icon}
+    </button>
+  );
+}
+
 export function ChannelSidebar({
   accounts,
   totalCount,
@@ -55,6 +205,8 @@ export function ChannelSidebar({
   onQueryChange,
   stateFilter,
   onStateFilterChange,
+  searchOpen: controlledSearchOpen,
+  onSearchOpenChange,
   headerHosted,
   canCreate,
   onCreate,
@@ -65,12 +217,37 @@ export function ChannelSidebar({
   onSelect,
   onCollapseList,
 }: ChannelSidebarProps) {
+  const HostNavTree = useMemo(() => resolveNavTree(), []);
+  const HostIconButton = useMemo(() => resolveIconButton(), []);
+  const HostBrandIcon = useMemo(() => resolveBrandIcon(), []);
+
+  const [uncontrolledSearchOpen, setUncontrolledSearchOpen] = useState(false);
+  const searchOpen = controlledSearchOpen ?? uncontrolledSearchOpen;
+  const setSearchOpen = (next: boolean) => {
+    if (controlledSearchOpen === undefined) setUncontrolledSearchOpen(next);
+    onSearchOpenChange?.(next);
+  };
+
   const [filterOpen, setFilterOpen] = useState(false);
-  const [collapsedDevices, setCollapsedDevices] = useState<Readonly<Record<string, boolean>>>({});
+  const [collapsedDevices, setCollapsedDevices] = useState<Readonly<Record<string, boolean>>>(() =>
+    readCollapsedDevices()
+  );
+  const searchPanelRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
-  const hasFilter = query.trim() !== "" || stateFilter !== "all";
-  const showControls = totalCount > 0 || hasFilter || groupedByDevice;
-  const showStateSelect = filterOpen || stateFilter !== "all";
+
+  const trimmedQuery = query.trim();
+  const hasTextFilter = trimmedQuery !== "";
+  const hasStateFilter = stateFilter !== "all";
+  const hasFilter = hasTextFilter || hasStateFilter;
+  const showStateSelect = filterOpen || hasStateFilter;
+
+  useEffect(() => {
+    if (!searchOpen || typeof requestAnimationFrame !== "function") return;
+    const frame = requestAnimationFrame(() => {
+      searchPanelRef.current?.querySelector<HTMLInputElement>("input")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [searchOpen]);
 
   const stateOptions = [
     { value: "all", label: copy(locale, "filter.all-states") },
@@ -80,9 +257,19 @@ export function ChannelSidebar({
     })),
   ];
 
+  const isDeviceExpanded = (nodeId: string): boolean => hasFilter || !collapsedDevices[nodeId];
+
+  const setDeviceExpanded = (nodeId: string, expanded: boolean) => {
+    setCollapsedDevices(current => {
+      const next = { ...current, [nodeId]: !expanded };
+      writeCollapsedDevices(next);
+      return next;
+    });
+  };
+
   const flatRows: FlatRowEntry[] = groupedByDevice && deviceGroups
     ? deviceGroups.flatMap(group =>
-      collapsedDevices[group.node.nodeId]
+      !isDeviceExpanded(group.node.nodeId)
         ? []
         : group.accounts.map(account => ({
           key: selectionKey(group.node.nodeId, account.connectionToken),
@@ -123,55 +310,184 @@ export function ChannelSidebar({
     onSelect(target.account.connectionToken, target.nodeId);
   };
 
-  const toggleDeviceCollapsed = (nodeId: string) => {
-    setCollapsedDevices(current => ({ ...current, [nodeId]: !current[nodeId] }));
+  const clearFilters = () => {
+    onQueryChange("");
+    onStateFilterChange("all");
   };
 
-  const renderConnectionRow = (account: ChannelManagerAccountV4, nodeId: string | undefined) => {
+  const activeFilterSummary = [
+    ...(hasTextFilter ? [trimmedQuery] : []),
+    ...(hasStateFilter ? [copy(locale, `state.${stateFilter}`)] : []),
+  ].join(" · ");
+
+  const renderConnectionLeaf = (account: ChannelManagerAccountV4, nodeId: string | undefined) => {
     const rowKey = nodeId === undefined ? account.connectionToken : selectionKey(nodeId, account.connectionToken);
     const isSelected = isRowSelected(account, nodeId);
     const title = connectionDisplayName(account, locale);
     const summary = connectionSummaryText(account, locale);
-    return (
-      <div
-        key={rowKey}
-        className="cxc-connection-item"
-        role="listitem"
-      >
-        <button
+    const tooltip = `${title} · ${summary}`;
+    const visual = <ConnectionLeafVisual account={account} HostBrandIcon={HostBrandIcon} />;
+
+    if (HostNavTree) {
+      const { NavTreeItem } = HostNavTree;
+      return (
+        <NavTreeItem
+          key={rowKey}
           ref={node => {
             if (node === null) rowRefs.current.delete(rowKey);
             else rowRefs.current.set(rowKey, node);
           }}
-          type="button"
-          className="cxc-connection-row"
-          aria-current={isSelected ? "page" : undefined}
+          className="cxc-channel-leaf"
+          label={title}
+          icon={visual}
+          active={isSelected}
+          title={tooltip}
           aria-pressed={isSelected}
           data-selected={isSelected ? "true" : undefined}
           data-connection-token={account.connectionToken}
           {...(nodeId === undefined ? {} : { "data-node-id": nodeId })}
-          onClick={() => onSelect(account.connectionToken, nodeId)}
+          onSelect={() => onSelect(account.connectionToken, nodeId)}
           onKeyDown={event => handleRowKeyDown(event, rowKey)}
+        />
+      );
+    }
+
+    return (
+      <button
+        key={rowKey}
+        ref={node => {
+          if (node === null) rowRefs.current.delete(rowKey);
+          else rowRefs.current.set(rowKey, node);
+        }}
+        type="button"
+        className="cxc-tree-item-fallback cxc-channel-leaf"
+        title={tooltip}
+        aria-current={isSelected ? "page" : undefined}
+        aria-pressed={isSelected}
+        data-active={isSelected ? "true" : undefined}
+        data-selected={isSelected ? "true" : undefined}
+        data-connection-token={account.connectionToken}
+        {...(nodeId === undefined ? {} : { "data-node-id": nodeId })}
+        onClick={() => onSelect(account.connectionToken, nodeId)}
+        onKeyDown={event => handleRowKeyDown(event, rowKey)}
+      >
+        <span className="cxc-tree-item-icon" aria-hidden="true">{visual}</span>
+        <span className="cxc-tree-item-label">{title}</span>
+      </button>
+    );
+  };
+
+  const renderDeviceGroup = ({ node, accounts: nodeAccounts }: FilteredDeviceGroup) => {
+    const expanded = isDeviceExpanded(node.nodeId);
+    const deviceLabel = formatDeviceGroupLabel(node, locale);
+    const allowAdd = canCreateOnDevice ? canCreateOnDevice(node) : (canCreate && node.online);
+    const addLabel = `${copy(locale, "device.add-connection")} (${deviceLabel})`;
+    const addTitle = allowAdd
+      ? addLabel
+      : copy(locale, node.online ? "create.unavailable" : "device.offline");
+    const groupHasSelected = nodeAccounts.some(account => isRowSelected(account, node.nodeId));
+    const deviceIcon = <DeviceFolderVisual node={node} locale={locale} />;
+    const addAction = onCreate
+      ? (
+        <ToolbarIconAction
+          HostIconButton={HostIconButton}
+          icon={<Icon name="host:new" className="cxc-tree-action-icon" />}
+          label={addLabel}
+          title={addTitle}
+          className="cxc-tree-group-add-btn"
+          disabled={!allowAdd}
+          dataDeviceAdd={node.nodeId}
+          onPointerDown={event => event.stopPropagation()}
+          onClick={event => {
+            event.stopPropagation();
+            onCreate(node.nodeId);
+          }}
+        />
+      )
+      : undefined;
+
+    const childrenContent = nodeAccounts.length === 0
+      ? (
+        <p className="cxc-tree-group-empty">
+          {!node.online
+            ? copy(locale, "device.offline")
+            : node.error
+            ? copy(locale, "device.unreachable")
+            : copy(locale, "device.empty")}
+        </p>
+      )
+      : nodeAccounts.map(account => renderConnectionLeaf(account, node.nodeId));
+
+    if (HostNavTree) {
+      const { NavTreeGroup } = HostNavTree;
+      return (
+        <NavTreeGroup
+          key={node.nodeId}
+          id={node.nodeId}
+          label={deviceLabel}
+          icon={deviceIcon}
+          expanded={expanded}
+          active={groupHasSelected}
+          onExpandedChange={next => setDeviceExpanded(node.nodeId, next)}
+          {...(addAction === undefined ? {} : { actions: addAction })}
+          data-device-group={node.nodeId}
+          data-device-self={node.isSelf ? "true" : undefined}
+          data-device-online={node.online ? "true" : "false"}
         >
-          <span className="cxc-connection-visual">
-            <IdentityVisual
-              size={32}
-              icon={channelPlatformIcon(account.adapterKind)}
-              {...(account.accountAvatar === undefined ? {} : { avatar: account.accountAvatar })}
-            />
-            <span
-              className="cxc-connection-status-dot"
-              data-tone={connectionStatusTone(account)}
-              aria-hidden="true"
-            />
-          </span>
-          <span className="cxc-connection-copy">
-            <span className="cxc-connection-name">{title}</span>
-            <span className="cxc-connection-summary">{summary}</span>
-          </span>
-        </button>
+          {childrenContent}
+        </NavTreeGroup>
+      );
+    }
+
+    return (
+      <div
+        key={node.nodeId}
+        className="cxc-tree-group-fallback"
+        role="group"
+        aria-label={deviceLabel}
+        data-device-group={node.nodeId}
+        data-device-self={node.isSelf ? "true" : undefined}
+        data-device-online={node.online ? "true" : "false"}
+        data-expanded={expanded ? "true" : "false"}
+        data-has-active={groupHasSelected ? "true" : undefined}
+      >
+        <div className="cxc-tree-group-header" data-has-actions={addAction ? "true" : undefined}>
+          <button
+            type="button"
+            className="cxc-tree-group-toggle"
+            aria-expanded={expanded}
+            onClick={() => setDeviceExpanded(node.nodeId, !expanded)}
+            onKeyDown={event => {
+              if (event.key === "ArrowLeft" && expanded) {
+                event.preventDefault();
+                setDeviceExpanded(node.nodeId, false);
+              } else if (event.key === "ArrowRight" && !expanded) {
+                event.preventDefault();
+                setDeviceExpanded(node.nodeId, true);
+              }
+            }}
+          >
+            <span className="cxc-tree-group-icon" aria-hidden="true">{deviceIcon}</span>
+            <span className="cxc-tree-group-heading">
+              <span className="cxc-tree-group-label">{deviceLabel}</span>
+              <span className="cxc-tree-chevron" data-collapsed={!expanded ? "true" : undefined} aria-hidden="true">
+                <Icon name="host:chevron-right" className="cxc-tree-chevron-icon" />
+              </span>
+            </span>
+          </button>
+          {addAction ? <div className="cxc-tree-group-actions">{addAction}</div> : null}
+        </div>
+        {expanded ? <div className="cxc-tree-children">{childrenContent}</div> : null}
       </div>
     );
+  };
+
+  const renderTreeContainer = (children: ReactNode) => {
+    if (HostNavTree) {
+      const { NavTree } = HostNavTree;
+      return <NavTree>{children}</NavTree>;
+    }
+    return <div className="cxc-tree-fallback">{children}</div>;
   };
 
   return (
@@ -190,54 +506,69 @@ export function ChannelSidebar({
             <h2 className="cxc-pane-title">{copy(locale, "accounts.short")}</h2>
           </div>
           <div className="cxc-sidebar-header-actions">
-            {canOpenSettings && onOpenSettings
-              ? (
-                <button
-                  type="button"
-                  className="cxc-sidebar-icon-btn"
-                  aria-label={copy(locale, settingsLabelKey)}
-                  title={copy(locale, settingsLabelKey)}
-                  onClick={onOpenSettings}
-                >
-                  <Icon name="host:settings" className="cxc-toolbar-icon" />
-                </button>
-              )
-              : null}
+            <ToolbarIconAction
+              HostIconButton={HostIconButton}
+              icon={<Icon name="search" className="cxc-toolbar-icon" />}
+              label={copy(locale, "search.connections")}
+              active={searchOpen || hasFilter}
+              ariaExpanded={searchOpen}
+              ariaPressed={searchOpen || hasFilter}
+              dataFilterActive={!searchOpen && hasFilter}
+              onClick={() => setSearchOpen(!searchOpen)}
+            />
             {canCreate && onCreate
               ? (
-                <button
-                  type="button"
-                  className="cxc-sidebar-icon-btn"
-                  aria-label={copy(locale, "create")}
-                  title={copy(locale, "create")}
+                <ToolbarIconAction
+                  HostIconButton={HostIconButton}
+                  icon={<Icon name="host:new" className="cxc-toolbar-icon" />}
+                  label={copy(locale, "create")}
                   onClick={() => onCreate()}
-                >
-                  <Icon name="host:new" className="cxc-toolbar-icon" />
-                </button>
+                />
+              )
+              : null}
+            {canOpenSettings && onOpenSettings
+              ? (
+                <ToolbarIconAction
+                  HostIconButton={HostIconButton}
+                  icon={<Icon name="host:settings" className="cxc-toolbar-icon" />}
+                  label={copy(locale, settingsLabelKey)}
+                  onClick={onOpenSettings}
+                />
               )
               : null}
             {onCollapseList
               ? (
-                <button
-                  type="button"
-                  className="cxc-sidebar-icon-btn"
-                  aria-label={copy(locale, "sidebar.collapse")}
-                  title={copy(locale, "sidebar.collapse")}
+                <ToolbarIconAction
+                  HostIconButton={HostIconButton}
+                  icon={<Icon name="host:sidebar-collapse" className="cxc-toolbar-icon" />}
+                  label={copy(locale, "sidebar.collapse")}
                   onClick={onCollapseList}
-                >
-                  <Icon name="host:sidebar-collapse" className="cxc-toolbar-icon" />
-                </button>
+                />
               )
               : null}
           </div>
         </header>
       )}
 
-      {showControls
+      {searchOpen
         ? (
-          <div className="cxc-sidebar-controls" data-channel-sidebar-controls="true">
-            <div className="cxc-sidebar-search-row">
-              <div className="cxc-sidebar-search-field">
+          <div
+            ref={searchPanelRef}
+            className="cxc-list-search-panel"
+            data-channel-sidebar-search="true"
+            onKeyDown={event => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (filterOpen) {
+                setFilterOpen(false);
+                return;
+              }
+              setSearchOpen(false);
+            }}
+          >
+            <div className="cxc-list-search-row">
+              <div className="cxc-list-search-field">
                 <SearchField
                   value={query}
                   onChange={onQueryChange}
@@ -247,22 +578,21 @@ export function ChannelSidebar({
                   aria-label={copy(locale, "search.connections")}
                 />
               </div>
-              <button
-                type="button"
-                className="cxc-sidebar-icon-btn"
-                aria-label={copy(locale, "filter.state")}
-                title={copy(locale, "filter.state")}
-                aria-expanded={showStateSelect}
-                aria-pressed={showStateSelect}
-                data-filter-active={stateFilter !== "all" ? "true" : undefined}
+              <ToolbarIconAction
+                HostIconButton={HostIconButton}
+                icon={<Icon name="host:filter" className="cxc-toolbar-icon" />}
+                label={copy(locale, "filter.state")}
+                className="cxc-list-filter-toggle-btn"
+                active={showStateSelect || hasStateFilter}
+                ariaExpanded={showStateSelect}
+                ariaPressed={showStateSelect || hasStateFilter}
+                dataFilterActive={hasStateFilter}
                 onClick={() => setFilterOpen(current => !current)}
-              >
-                <Icon name="host:layers" className="cxc-toolbar-icon" />
-              </button>
+              />
             </div>
             {showStateSelect
               ? (
-                <div className="cxc-sidebar-filter-row">
+                <div className="cxc-list-filter-tray">
                   <Select
                     density="compact"
                     aria-label={copy(locale, "filter.state")}
@@ -277,112 +607,46 @@ export function ChannelSidebar({
         )
         : null}
 
-      <div className="cxc-sidebar-list" role={groupedByDevice ? undefined : "list"} data-channel-connection-list="true">
+      {!searchOpen && hasFilter
+        ? (
+          <div className="cxc-list-active-filter" data-channel-active-filter="true">
+            <button
+              type="button"
+              className="cxc-active-filter-pill"
+              aria-label={`${copy(locale, "filter.active")}: ${activeFilterSummary}`}
+              title={`${copy(locale, "filter.active")}: ${activeFilterSummary}`}
+              onClick={() => setSearchOpen(true)}
+            >
+              <Icon name="search" className="cxc-active-filter-icon" />
+              <span className="cxc-active-filter-text">
+                {copy(locale, "filter.active")}: {activeFilterSummary}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="cxc-active-filter-clear"
+              aria-label={copy(locale, "filter.clear")}
+              title={copy(locale, "filter.clear")}
+              onClick={clearFilters}
+            >
+              <Icon name="host:close" className="cxc-active-filter-icon" />
+            </button>
+          </div>
+        )
+        : null}
+
+      <div className="cxc-sidebar-list" data-channel-connection-list="true">
         {groupedByDevice && deviceGroups
-          ? (
-            deviceGroups.length === 0
-              ? (
-                <div className="cxc-sidebar-empty" role="status">
-                  <p className="cxc-sidebar-empty-title">{copy(locale, "empty.search")}</p>
-                  {hasFilter
-                    ? (
-                      <Button
-                        variant="ghost"
-                        onClick={() => {
-                          onQueryChange("");
-                          onStateFilterChange("all");
-                        }}
-                      >
-                        {copy(locale, "filter.clear")}
-                      </Button>
-                    )
-                    : null}
-                </div>
-              )
-              : deviceGroups.map(({ node, accounts: nodeAccounts }) => {
-                const collapsed = Boolean(collapsedDevices[node.nodeId]);
-                const deviceLabel = formatDeviceGroupLabel(node, locale);
-                const allowAdd = canCreateOnDevice ? canCreateOnDevice(node) : (canCreate && node.online);
-                const addLabel = `${copy(locale, "device.add-connection")} (${deviceLabel})`;
-                return (
-                  <section
-                    key={node.nodeId}
-                    className="cxc-device-group"
-                    aria-label={deviceLabel}
-                    data-device-group={node.nodeId}
-                    data-device-self={node.isSelf ? "true" : undefined}
-                    data-device-online={node.online ? "true" : "false"}
-                  >
-                    <div className="cxc-device-group-header">
-                      <button
-                        type="button"
-                        className="cxc-device-group-toggle"
-                        aria-expanded={!collapsed}
-                        onClick={() => toggleDeviceCollapsed(node.nodeId)}
-                      >
-                        <span
-                          className="cxc-device-chevron"
-                          data-collapsed={collapsed ? "true" : undefined}
-                          aria-hidden="true"
-                        >
-                          <svg className="cxc-device-chevron-svg" viewBox="0 0 12 12" fill="none">
-                            <path
-                              d="M4.5 2.5L8 6L4.5 9.5"
-                              stroke="currentColor"
-                              strokeWidth="1.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                        </span>
-                        <span
-                          className="cxc-device-dot"
-                          data-online={node.online ? "true" : "false"}
-                          title={copy(locale, node.online ? "device.online" : "device.offline")}
-                          aria-hidden="true"
-                        />
-                        <span className="cxc-device-name">{deviceLabel}</span>
-                        <span className="cxc-device-count" data-device-count={node.accounts.length}>
-                          {node.accounts.length}
-                        </span>
-                      </button>
-                      {onCreate
-                        ? (
-                          <button
-                            type="button"
-                            className="cxc-device-add-btn"
-                            aria-label={addLabel}
-                            title={allowAdd
-                              ? addLabel
-                              : copy(locale, node.online ? "create.unavailable" : "device.offline")}
-                            disabled={!allowAdd}
-                            data-device-add={node.nodeId}
-                            onClick={() => onCreate(node.nodeId)}
-                          >
-                            <Icon name="host:new" className="cxc-device-add-icon" />
-                          </button>
-                        )
-                        : null}
-                    </div>
-                    {collapsed ? null : (
-                      <div className="cxc-device-group-items" role="list">
-                        {nodeAccounts.length === 0
-                          ? (
-                            <p className="cxc-device-group-empty">
-                              {!node.online
-                                ? copy(locale, "device.offline")
-                                : node.error
-                                ? copy(locale, "device.unreachable")
-                                : copy(locale, "device.empty")}
-                            </p>
-                          )
-                          : nodeAccounts.map(account => renderConnectionRow(account, node.nodeId))}
-                      </div>
-                    )}
-                  </section>
-                );
-              })
-          )
+          ? deviceGroups.length === 0
+            ? (
+              <div className="cxc-sidebar-empty" role="status">
+                <p className="cxc-sidebar-empty-title">{copy(locale, "empty.search")}</p>
+                {hasFilter
+                  ? <Button variant="ghost" onClick={clearFilters}>{copy(locale, "filter.clear")}</Button>
+                  : null}
+              </div>
+            )
+            : renderTreeContainer(deviceGroups.map(renderDeviceGroup))
           : accounts.length === 0
           ? (
             <div className="cxc-sidebar-empty" role="status">
@@ -390,27 +654,13 @@ export function ChannelSidebar({
                 {copy(locale, totalCount === 0 ? "accounts.empty" : "empty.search")}
               </p>
               {totalCount === 0 && canCreate && onCreate
-                ? (
-                  <Button variant="secondary" onClick={() => onCreate()}>
-                    {copy(locale, "create")}
-                  </Button>
-                )
+                ? <Button variant="secondary" onClick={() => onCreate()}>{copy(locale, "create")}</Button>
                 : hasFilter
-                ? (
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      onQueryChange("");
-                      onStateFilterChange("all");
-                    }}
-                  >
-                    {copy(locale, "filter.clear")}
-                  </Button>
-                )
+                ? <Button variant="ghost" onClick={clearFilters}>{copy(locale, "filter.clear")}</Button>
                 : null}
             </div>
           )
-          : accounts.map(account => renderConnectionRow(account, undefined))}
+          : renderTreeContainer(accounts.map(account => renderConnectionLeaf(account, undefined)))}
       </div>
     </aside>
   );

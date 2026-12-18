@@ -4,7 +4,7 @@ import type { ChannelManagerV7 } from "@cordisx/protocol/channel-manager/v7";
 import type { ChannelManagerV11 } from "@cordisx/protocol/channel-manager/v11";
 import { useEffect, useMemo, useRef, useState } from "cordisx/react";
 import { Icon } from "cordisx/ui";
-import { resolveWorkspaceColumns } from "../host-workspace.js";
+import { resolveIconButton, resolveWorkspaceColumns } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import {
   buildDeviceNodes,
@@ -54,7 +54,9 @@ export function ChannelList(props: ChannelPageProps) {
   const { snapshot, accounts: localAccounts } = useChannelWorkspaceModel(manager);
   const { overview: meshOverview, refresh: refreshMesh } = useMeshChannelOverview(true);
   const HostWorkspaceColumns = useMemo(() => resolveWorkspaceColumns(), []);
+  const HostIconButton = useMemo(() => resolveIconButton(), []);
   const useHostColumns = HostWorkspaceColumns !== undefined;
+  const headerBridge = props.headerBridge;
 
   const devices = useMemo(
     () => buildDeviceNodes(localAccounts, snapshot, meshOverview, locale),
@@ -78,6 +80,7 @@ export function ChannelList(props: ChannelPageProps) {
   const [creatingTargetNodeId, setCreatingTargetNodeId] = useState<string | undefined>(undefined);
   const [query, setQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<ChannelStateFilter>("all");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [narrow, setNarrow] = useState<boolean>(initialNarrowViewport);
   const [showingDetail, setShowingDetail] = useState(false);
   const [listCollapsed, setListCollapsed] = useState(false);
@@ -202,6 +205,24 @@ export function ChannelList(props: ChannelPageProps) {
     }
   };
 
+  const handleCreateRef = useRef<() => boolean>(() => false);
+  handleCreateRef.current = () => {
+    if (!canCreateAny || !groupedByDevice) return false;
+    const firstWritable = devices.find(canCreateOnDevice);
+    if (!firstWritable) return false;
+    setCreatingTargetNodeId(firstWritable.nodeId);
+    if (narrow) setShowingDetail(true);
+    return true;
+  };
+
+  useEffect(() => {
+    if (!headerBridge) return;
+    return headerBridge.bind({
+      toggleSearch: () => setSearchOpen(current => !current),
+      openCreate: () => handleCreateRef.current(),
+    });
+  }, [headerBridge]);
+
   const sidebar = (
     <ChannelSidebar
       accounts={filteredLocalAccounts}
@@ -215,6 +236,8 @@ export function ChannelList(props: ChannelPageProps) {
       onQueryChange={setQuery}
       stateFilter={stateFilter}
       onStateFilterChange={setStateFilter}
+      searchOpen={searchOpen}
+      onSearchOpenChange={setSearchOpen}
       headerHosted={useHostColumns}
       canCreate={canCreateAny}
       onCreate={handleCreate}
@@ -242,33 +265,53 @@ export function ChannelList(props: ChannelPageProps) {
         <header className="cxc-detail-header">
           <div className="cxc-detail-header-leading">
             {narrow
-              ? (
-                <button
-                  type="button"
-                  className="cxc-detail-icon-btn"
-                  aria-label={copy(locale, "sidebar.back")}
-                  title={copy(locale, "sidebar.back")}
-                  onClick={() => {
-                    setCreatingTargetNodeId(undefined);
-                    setShowingDetail(false);
-                  }}
-                >
-                  <Icon name="host:back" className="cxc-toolbar-icon" />
-                </button>
-              )
+              ? HostIconButton
+                ? (
+                  <HostIconButton
+                    icon={<Icon name="host:back" className="cxc-toolbar-icon" />}
+                    label={copy(locale, "sidebar.back")}
+                    onClick={() => {
+                      setCreatingTargetNodeId(undefined);
+                      setShowingDetail(false);
+                    }}
+                  />
+                )
+                : (
+                  <button
+                    type="button"
+                    className="cxc-detail-icon-btn"
+                    aria-label={copy(locale, "sidebar.back")}
+                    title={copy(locale, "sidebar.back")}
+                    onClick={() => {
+                      setCreatingTargetNodeId(undefined);
+                      setShowingDetail(false);
+                    }}
+                  >
+                    <Icon name="host:back" className="cxc-toolbar-icon" />
+                  </button>
+                )
               : desktopListCollapsed
-              ? (
-                <button
-                  type="button"
-                  className="cxc-detail-icon-btn"
-                  aria-label={copy(locale, "sidebar.expand")}
-                  title={copy(locale, "sidebar.expand")}
-                  aria-expanded="false"
-                  onClick={() => setListCollapsed(false)}
-                >
-                  <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
-                </button>
-              )
+              ? HostIconButton
+                ? (
+                  <HostIconButton
+                    icon={<Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />}
+                    label={copy(locale, "sidebar.expand")}
+                    aria-expanded="false"
+                    onClick={() => setListCollapsed(false)}
+                  />
+                )
+                : (
+                  <button
+                    type="button"
+                    className="cxc-detail-icon-btn"
+                    aria-label={copy(locale, "sidebar.expand")}
+                    title={copy(locale, "sidebar.expand")}
+                    aria-expanded="false"
+                    onClick={() => setListCollapsed(false)}
+                  >
+                    <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
+                  </button>
+                )
               : null}
             <span className="cxc-sidebar-title-icon-slot" aria-hidden="true">
               <Icon name="host:new" className="cxc-sidebar-title-icon" />
