@@ -294,6 +294,107 @@
   flex-shrink: 0;
 }
 
+.cxc-tree-label-with-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cxc-tree-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cxc-tree-pin-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--cx-muted, inherit);
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: opacity 120ms ease;
+}
+
+.cxc-tree-group-toggle > .cxc-tree-pin-indicator {
+  margin-inline-start: auto;
+}
+
+.cxc-tree-pin-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.cxc-tree-group-header:is(:hover, :focus-within, [data-menu-open="true"])
+  .cxc-tree-pin-indicator,
+.cxc-channel-device-group
+  > :first-child:is(:hover, :focus-within)
+  .cxc-tree-pin-indicator,
+.cxc-channel-bot-group
+  > :first-child:is(:hover, :focus-within)
+  .cxc-tree-pin-indicator,
+.cxc-channel-device-group[data-menu-open="true"]
+  > :first-child
+  .cxc-tree-pin-indicator,
+.cxc-channel-bot-group[data-menu-open="true"]
+  > :first-child
+  .cxc-tree-pin-indicator {
+  opacity: 0;
+}
+
+.cxc-tree-conv-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.cxc-tree-conv-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.cxc-tree-conv-rest {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  transition: opacity 120ms ease;
+}
+
+.cxc-tree-conv-actions {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.cxc-tree-conv-row:is(:hover, :focus-within, [data-menu-open="true"])
+  .cxc-tree-conv-actions,
+.cxc-tree-conv-actions[data-open="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.cxc-tree-conv-row[data-has-actions="true"]:is(:hover, :focus-within, [data-menu-open="true"])
+  .cxc-tree-conv-rest {
+  opacity: 0;
+}
+
 .cxc-tree-status-leaf-row {
   display: flex;
   align-items: center;
@@ -373,7 +474,8 @@
 }
 
 @media (hover: none) {
-  .cxc-tree-group-actions {
+  .cxc-tree-group-actions,
+  .cxc-tree-conv-actions {
     opacity: 1;
     pointer-events: auto;
   }
@@ -392,6 +494,9 @@
   .cxc-tree-chevron,
   .cxc-tree-group-actions,
   .cxc-group-action-btn,
+  .cxc-tree-pin-indicator,
+  .cxc-tree-conv-rest,
+  .cxc-tree-conv-actions,
   .cxc-tree-status-retry-btn,
   .cxc-tree-load-more-btn,
   .cxc-tree-item-fallback {

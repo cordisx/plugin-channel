@@ -8,6 +8,7 @@ import { copy } from "../locales.js";
 import type { MeshChannelNode } from "../mesh-channels.js";
 import { channelPlatformIcon } from "../platform-icons.js";
 import { connectionStatusTone } from "../workspace-model.js";
+import { PinIcon } from "./channel-device-visibility.js";
 
 function rasterDataUrl(mediaType: string, data: string): string {
   return `data:${mediaType};base64,${data}`;
@@ -116,6 +117,8 @@ export function TreeRowActionButton({
   dataDeviceAdd,
   dataDeviceMore,
   dataBotSettings,
+  dataBotMore,
+  dataConversationMore,
   dataNodeId,
   title,
   onClick,
@@ -130,6 +133,8 @@ export function TreeRowActionButton({
   readonly dataDeviceAdd?: string;
   readonly dataDeviceMore?: string;
   readonly dataBotSettings?: string;
+  readonly dataBotMore?: string;
+  readonly dataConversationMore?: string;
   readonly dataNodeId?: string;
   readonly title?: string;
   readonly onClick: (event: {
@@ -150,6 +155,8 @@ export function TreeRowActionButton({
       {...(dataDeviceAdd === undefined ? {} : { "data-device-add": dataDeviceAdd })}
       {...(dataDeviceMore === undefined ? {} : { "data-device-more": dataDeviceMore })}
       {...(dataBotSettings === undefined ? {} : { "data-channel-bot-settings": dataBotSettings })}
+      {...(dataBotMore === undefined ? {} : { "data-bot-more": dataBotMore })}
+      {...(dataConversationMore === undefined ? {} : { "data-conversation-more": dataConversationMore })}
       {...(dataNodeId === undefined ? {} : { "data-node-id": dataNodeId })}
       onPointerDown={event => event.stopPropagation()}
       onClick={onClick}
@@ -246,9 +253,13 @@ export function ChannelConversationTreeLeaf({
   conversation,
   nodeId,
   selected,
+  pinned = false,
+  menuOpen = false,
   onRef,
   onSelect,
   onKeyDown,
+  onOpenMore,
+  onContextMenu,
 }: {
   readonly HostNavTree: HostNavTreePrimitives | undefined;
   readonly locale: string;
@@ -256,9 +267,17 @@ export function ChannelConversationTreeLeaf({
   readonly conversation: MeshChannelConversationItem;
   readonly nodeId: string | undefined;
   readonly selected: boolean;
+  readonly pinned?: boolean;
+  readonly menuOpen?: boolean;
   readonly onRef: (node: HTMLButtonElement | null) => void;
   readonly onSelect: () => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onOpenMore?:
+    | ((event: { stopPropagation: () => void; currentTarget: HTMLButtonElement }) => void)
+    | undefined;
+  readonly onContextMenu?:
+    | ((event: { preventDefault: () => void; clientX: number; clientY: number }) => void)
+    | undefined;
 }) {
   const kindLabel = copy(locale, `conversation.kind.${conversation.kind}`);
   const tooltip = [conversation.title, kindLabel, conversation.lastMessagePreview]
@@ -266,18 +285,36 @@ export function ChannelConversationTreeLeaf({
     .join(" · ");
   const relTime = formatRelativeChatTime(conversation.lastActivityAt, locale);
   const visual = <ConversationTreeVisual conversation={conversation} />;
-  const trailing = relTime
+  const pinBadge = pinned
     ? (
-      <time className="cxc-tree-conv-time" dateTime={conversation.lastActivityAt}>
-        {relTime}
-      </time>
+      <span
+        className="cxc-tree-pin-indicator"
+        title={copy(locale, "pin.pinned")}
+        aria-label={copy(locale, "pin.pinned")}
+        data-channel-pinned-icon="true"
+      >
+        <PinIcon className="cxc-tree-pin-icon" />
+      </span>
+    )
+    : null;
+  const trailing = pinBadge || relTime
+    ? (
+      <span className="cxc-tree-conv-rest">
+        {pinBadge}
+        {relTime
+          ? (
+            <time className="cxc-tree-conv-time" dateTime={conversation.lastActivityAt}>
+              {relTime}
+            </time>
+          )
+          : null}
+      </span>
     )
     : undefined;
 
-  if (HostNavTree) {
-    const { NavTreeItem } = HostNavTree;
-    return (
-      <NavTreeItem
+  const leafControl = HostNavTree
+    ? (
+      <HostNavTree.NavTreeItem
         ref={onRef}
         className="cxc-conversation-leaf"
         label={conversation.title}
@@ -287,6 +324,7 @@ export function ChannelConversationTreeLeaf({
         title={tooltip}
         aria-pressed={selected}
         data-selected={selected ? "true" : undefined}
+        data-pinned={pinned ? "true" : undefined}
         data-channel-conversation-leaf={conversation.conversationId}
         data-conversation-kind={conversation.kind}
         data-connection-token={account.connectionToken}
@@ -294,41 +332,77 @@ export function ChannelConversationTreeLeaf({
         onSelect={onSelect}
         onKeyDown={onKeyDown}
       />
+    )
+    : (
+      <button
+        ref={onRef}
+        type="button"
+        className="cxc-tree-item-fallback cxc-conversation-leaf"
+        title={tooltip}
+        aria-current={selected ? "page" : undefined}
+        aria-pressed={selected}
+        data-active={selected ? "true" : undefined}
+        data-selected={selected ? "true" : undefined}
+        data-pinned={pinned ? "true" : undefined}
+        data-channel-conversation-leaf={conversation.conversationId}
+        data-conversation-kind={conversation.kind}
+        data-connection-token={account.connectionToken}
+        {...(nodeId === undefined ? {} : { "data-node-id": nodeId })}
+        onClick={onSelect}
+        onKeyDown={onKeyDown}
+      >
+        <span className="cxc-tree-item-icon" aria-hidden="true">{visual}</span>
+        <span className="cxc-tree-item-label">{conversation.title}</span>
+        {trailing ? <span className="cxc-tree-item-trailing">{trailing}</span> : null}
+      </button>
     );
-  }
+
+  if (!onOpenMore && !onContextMenu) return leafControl;
 
   return (
-    <button
-      ref={onRef}
-      type="button"
-      className="cxc-tree-item-fallback cxc-conversation-leaf"
-      title={tooltip}
-      aria-current={selected ? "page" : undefined}
-      aria-pressed={selected}
-      data-active={selected ? "true" : undefined}
-      data-selected={selected ? "true" : undefined}
-      data-channel-conversation-leaf={conversation.conversationId}
-      data-conversation-kind={conversation.kind}
-      data-connection-token={account.connectionToken}
-      {...(nodeId === undefined ? {} : { "data-node-id": nodeId })}
-      onClick={onSelect}
-      onKeyDown={onKeyDown}
+    <div
+      className="cxc-tree-conv-row"
+      data-pinned={pinned ? "true" : undefined}
+      data-menu-open={menuOpen ? "true" : undefined}
+      data-has-actions={onOpenMore ? "true" : undefined}
+      onContextMenu={onContextMenu}
     >
-      <span className="cxc-tree-item-icon" aria-hidden="true">{visual}</span>
-      <span className="cxc-tree-item-label">{conversation.title}</span>
-      {trailing ? <span className="cxc-tree-item-trailing">{trailing}</span> : null}
-    </button>
+      {leafControl}
+      {onOpenMore
+        ? (
+          <div
+            className="cxc-tree-conv-actions"
+            role="group"
+            aria-label={copy(locale, "tree.group-actions")}
+            data-open={menuOpen ? "true" : undefined}
+          >
+            <TreeRowActionButton
+              icon={<Icon name="host:more" className="cxc-tree-action-icon" />}
+              label={`${copy(locale, "tree.group-actions")}: ${conversation.title}`}
+              title={copy(locale, "tree.group-actions")}
+              ariaHaspopup="menu"
+              ariaExpanded={menuOpen}
+              dataConversationMore={conversation.conversationId}
+              {...(nodeId === undefined ? {} : { dataNodeId: nodeId })}
+              onClick={onOpenMore}
+            />
+          </div>
+        )
+        : null}
+    </div>
   );
 }
 
 export function ChannelTreeGroupRow({
   HostNavTree,
+  locale,
   id,
   label,
   title,
   icon,
   expanded,
   active,
+  pinned = false,
   actions,
   actionCount = 0,
   menuOpen = false,
@@ -342,12 +416,14 @@ export function ChannelTreeGroupRow({
   children,
 }: {
   readonly HostNavTree: HostNavTreePrimitives | undefined;
+  readonly locale: string;
   readonly id: string;
   readonly label: string;
   readonly title?: string;
   readonly icon: ReactNode;
   readonly expanded: boolean;
   readonly active: boolean;
+  readonly pinned?: boolean;
   readonly actions?: ReactNode;
   readonly actionCount?: number;
   readonly menuOpen?: boolean;
@@ -362,12 +438,34 @@ export function ChannelTreeGroupRow({
     | undefined;
   readonly children: ReactNode;
 }) {
+  const pinBadge = pinned
+    ? (
+      <span
+        className="cxc-tree-pin-indicator"
+        title={copy(locale, "pin.pinned")}
+        aria-label={copy(locale, "pin.pinned")}
+        data-channel-pinned-icon="true"
+      >
+        <PinIcon className="cxc-tree-pin-icon" />
+      </span>
+    )
+    : null;
+
+  const renderedLabel: ReactNode = pinBadge
+    ? (
+      <span className="cxc-tree-label-with-pin">
+        <span className="cxc-tree-label-text">{label}</span>
+        {pinBadge}
+      </span>
+    )
+    : label;
+
   if (HostNavTree) {
     const { NavTreeGroup } = HostNavTree;
     return (
       <NavTreeGroup
         id={id}
-        label={label}
+        label={renderedLabel}
         icon={icon}
         expanded={expanded}
         active={active}
@@ -376,6 +474,7 @@ export function ChannelTreeGroupRow({
         {...(actions === undefined ? {} : { actions })}
         {...(onContextMenu === undefined ? {} : { onContextMenu })}
         {...(menuOpen ? { "data-menu-open": "true" } : {})}
+        {...(pinned ? { "data-pinned": "true" } : {})}
         {...dataAttributes}
         onExpandedChange={onExpandedChange}
       >
@@ -392,6 +491,7 @@ export function ChannelTreeGroupRow({
       data-expanded={expanded ? "true" : "false"}
       data-has-active={active ? "true" : undefined}
       data-menu-open={menuOpen ? "true" : undefined}
+      data-pinned={pinned ? "true" : undefined}
       {...dataAttributes}
     >
       <div
@@ -400,6 +500,7 @@ export function ChannelTreeGroupRow({
         data-action-count={actionCount > 0 ? String(actionCount) : undefined}
         data-menu-open={menuOpen ? "true" : undefined}
         data-selected={active ? "true" : undefined}
+        data-pinned={pinned ? "true" : undefined}
         onContextMenu={onContextMenu}
       >
         <button
@@ -426,6 +527,7 @@ export function ChannelTreeGroupRow({
               <Icon name="host:chevron-right" className="cxc-tree-chevron-icon" />
             </span>
           </span>
+          {pinBadge}
         </button>
         {actions ? <div className="cxc-tree-group-actions">{actions}</div> : null}
       </div>

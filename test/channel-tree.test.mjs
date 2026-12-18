@@ -67,7 +67,7 @@ const hooks = registerHooks({
 const workspaceModel = await import("../dist/workspace-model.js");
 const treeConversations = await import("../dist/channel-tree-conversations.js");
 const { ChannelSidebar } = await import("../dist/pages/channel-sidebar.js");
-const { DeviceFolderContextMenu } = await import("../dist/pages/channel-device-visibility.js");
+const { ChannelTreeContextMenu, DeviceFolderContextMenu } = await import("../dist/pages/channel-device-visibility.js");
 hooks.deregister();
 
 const botA = {
@@ -318,4 +318,257 @@ test("ChannelSidebar renders loading, empty, failed, and 501 upgrade status leav
   assert.match(ctxMenuHtml, /隐藏该设备/);
   assert.match(ctxMenuHtml, /data-device-context-action="add"/);
   assert.match(ctxMenuHtml, /在此设备上新建连接/);
+});
+
+test("persistent 3-level pinning toggles, deduplicates, persists across remount, and respects meshConnectionToken stability", () => {
+  const store = new Map();
+  const mockLocalStorage = {
+    getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, value),
+  };
+
+  let pinned = workspaceModel.readPinnedItems(mockLocalStorage);
+  assert.deepEqual(pinned, workspaceModel.EMPTY_PINNED_ITEMS);
+
+  // Pin devices in specific order: gear-dev first, then erjie.
+  pinned = workspaceModel.togglePinnedDevice(pinned, "node-gear");
+  pinned = workspaceModel.togglePinnedDevice(pinned, "node-erjie");
+  assert.deepEqual(pinned.devices, ["node-gear", "node-erjie"]);
+
+  // Pin a local bot that has deterministic meshConnectionToken (chm_...).
+  const selfBotWithMesh = { ...botA, connectionToken: "chm1_ephemeral_1", meshConnectionToken: "chm_stable_1" };
+  pinned = workspaceModel.togglePinnedBot(pinned, "node-local", selfBotWithMesh);
+  assert.deepEqual(pinned.bots, ["node-local:chm_stable_1"]);
+  assert.equal(workspaceModel.findBotPinIndex(pinned, "node-local", selfBotWithMesh), 0);
+
+  // Pin two conversations in specific order.
+  pinned = workspaceModel.togglePinnedConversation(pinned, "node-local", selfBotWithMesh, "oc_second");
+  pinned = workspaceModel.togglePinnedConversation(pinned, "node-local", selfBotWithMesh, "oc_first");
+  assert.deepEqual(pinned.conversations, [
+    "node-local:chm_stable_1:oc_second",
+    "node-local:chm_stable_1:oc_first",
+  ]);
+
+  // Persist and verify remount readback.
+  workspaceModel.writePinnedItems(pinned, mockLocalStorage);
+  const restored = workspaceModel.readPinnedItems(mockLocalStorage);
+  assert.deepEqual(restored, pinned);
+
+  // Unpinning removes entries cleanly.
+  const unpinned = workspaceModel.togglePinnedConversation(
+    workspaceModel.togglePinnedBot(
+      workspaceModel.togglePinnedDevice(restored, "node-gear"),
+      "node-local",
+      selfBotWithMesh,
+    ),
+    "node-local",
+    selfBotWithMesh,
+    "oc_second",
+  );
+  assert.deepEqual(unpinned.devices, ["node-erjie"]);
+  assert.deepEqual(unpinned.bots, []);
+  assert.deepEqual(unpinned.conversations, ["node-local:chm_stable_1:oc_first"]);
+
+  // Malformed storage payload degrades safely.
+  store.set(workspaceModel.PINNED_ITEMS_STORAGE_KEY, "{bad json");
+  assert.deepEqual(workspaceModel.readPinnedItems(mockLocalStorage), workspaceModel.EMPTY_PINNED_ITEMS);
+});
+
+test("ChannelSidebar sorts pinned devices, bots, and conversations first across 3-level, 2-level, and 1-level trees and renders pin badges + context menus", () => {
+  const conv1 = {
+    conversationId: "oc_1",
+    externalConversationId: "oc_1",
+    kind: "group",
+    title: "普通群聊",
+    bindingCount: 0,
+    receivedCount: 1,
+    sentCount: 1,
+  };
+  const conv2 = {
+    conversationId: "oc_2",
+    externalConversationId: "oc_2",
+    kind: "group",
+    title: "置顶核心群",
+    bindingCount: 1,
+    receivedCount: 5,
+    sentCount: 4,
+  };
+  const convState = {
+    items: [conv1, conv2],
+    loading: false,
+    loadingMore: false,
+    loaded: true,
+    failed: false,
+    unsupported: false,
+    usingLocalFallback: false,
+  };
+  const pinnedItems = {
+    devices: ["node-gear"],
+    bots: ["node-local:conn-gear-1"],
+    conversations: ["node-local:conn-feishu-1:oc_2", "node-gear:conn-gear-1:oc_2"],
+  };
+
+  // Depth 3: pinned remote device (node-gear) sorts before local device (node-local), with pin badge + [•••].
+  const depth3Html = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [botA],
+      totalCount: 2,
+      selectedToken: botB.connectionToken,
+      selectedNodeId: "node-gear",
+      selectedConversationId: "oc_2",
+      devices: [localNode, remoteNodes[2]],
+      deviceGroups: [
+        { node: localNode, accounts: [botA] },
+        { node: remoteNodes[2], accounts: [botB] },
+      ],
+      conversationsByBot: {
+        "node-gear::conn-gear-1": convState,
+      },
+      pinnedItems,
+      onTogglePinDevice() {},
+      onTogglePinBot() {},
+      onTogglePinConversation() {},
+      onOpenBotSettings() {},
+      groupedByDevice: true,
+      treeDepth: 3,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      canOpenSettings: false,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+      onSelectConversation() {},
+    }),
+  );
+  assert.ok(
+    depth3Html.indexOf("data-device-group=\"node-gear\"") < depth3Html.indexOf("data-device-group=\"node-local\""),
+    "pinned device must render before unpinned device",
+  );
+  assert.ok(
+    depth3Html.indexOf("data-channel-conversation-leaf=\"oc_2\"")
+      < depth3Html.indexOf("data-channel-conversation-leaf=\"oc_1\""),
+    "pinned conversation must render before unpinned conversation",
+  );
+  assert.match(depth3Html, /data-pinned="true"[^>]*data-device-group="node-gear"/);
+  assert.match(depth3Html, /data-channel-pinned-icon="true"/);
+  assert.match(depth3Html, /data-pin-glyph="true"/);
+  assert.match(depth3Html, /data-bot-more="conn-gear-1"/);
+  assert.match(depth3Html, /data-conversation-more="oc_2"/);
+
+  // Depth 2: pinned bot (botB) sorts before unpinned bot (botA).
+  const depth2Html = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [botA, botB],
+      totalCount: 2,
+      selectedToken: botB.connectionToken,
+      selectedNodeId: "node-local",
+      devices: [{ ...localNode, accounts: [botA, botB] }],
+      pinnedItems,
+      onTogglePinBot() {},
+      onTogglePinConversation() {},
+      onOpenBotSettings() {},
+      groupedByDevice: false,
+      treeDepth: 2,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      canOpenSettings: false,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+    }),
+  );
+  assert.ok(
+    depth2Html.indexOf("data-connection-token=\"conn-gear-1\"")
+      < depth2Html.indexOf("data-connection-token=\"conn-feishu-1\""),
+    "pinned bot must render before unpinned bot in 2-level tree",
+  );
+  assert.match(depth2Html, /data-pinned="true"[^>]*data-channel-bot-group="true"/);
+
+  // Depth 1 (flattened): pinned conversation sorts first with pin icon and hover [•••].
+  const depth1Html = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [botA],
+      totalCount: 1,
+      selectedToken: botA.connectionToken,
+      selectedNodeId: "node-local",
+      selectedConversationId: "oc_2",
+      devices: [localNode],
+      conversationsByBot: { "node-local::conn-feishu-1": convState },
+      pinnedItems,
+      onTogglePinConversation() {},
+      groupedByDevice: false,
+      treeDepth: 1,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      canOpenSettings: false,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+      onSelectConversation() {},
+    }),
+  );
+  assert.ok(
+    depth1Html.indexOf("data-channel-conversation-leaf=\"oc_2\"")
+      < depth1Html.indexOf("data-channel-conversation-leaf=\"oc_1\""),
+    "pinned conversation must render before unpinned conversation in 1-level flattened tree",
+  );
+  assert.match(depth1Html, /data-pinned="true"[^>]*data-channel-conversation-leaf="oc_2"/);
+  assert.match(depth1Html, /data-conversation-more="oc_2"/);
+
+  // Unified context menu renders Pin / Unpin for Device, Bot, and Conversation.
+  const deviceMenuHtml = renderToStaticMarkup(
+    createElement(ChannelTreeContextMenu, {
+      menu: { kind: "device", x: 10, y: 10, nodeId: "node-gear", canAdd: false, pinned: false },
+      locale: "zh-CN",
+      onClose() {},
+      onTogglePinDevice() {},
+      onHideDevice() {},
+    }),
+  );
+  assert.match(deviceMenuHtml, /data-pin-action="device" data-pinned="false"/);
+  assert.match(deviceMenuHtml, /置顶该设备/);
+
+  const botMenuHtml = renderToStaticMarkup(
+    createElement(ChannelTreeContextMenu, {
+      menu: { kind: "bot", x: 10, y: 10, nodeId: "node-local", connectionToken: "conn-gear-1", pinned: true },
+      locale: "zh-CN",
+      onClose() {},
+      onTogglePinBot() {},
+      onOpenBotSettings() {},
+    }),
+  );
+  assert.match(botMenuHtml, /data-pin-action="bot" data-pinned="true"/);
+  assert.match(botMenuHtml, /取消置顶/);
+  assert.match(botMenuHtml, /data-bot-context-action="settings"/);
+
+  const convMenuHtml = renderToStaticMarkup(
+    createElement(ChannelTreeContextMenu, {
+      menu: {
+        kind: "conversation",
+        x: 10,
+        y: 10,
+        nodeId: "node-local",
+        connectionToken: "conn-feishu-1",
+        conversationId: "oc_1",
+        pinned: false,
+      },
+      locale: "zh-CN",
+      onClose() {},
+      onTogglePinConversation() {},
+    }),
+  );
+  assert.match(convMenuHtml, /data-pin-action="conversation" data-pinned="false"/);
+  assert.match(convMenuHtml, /置顶该聊天/);
 });
