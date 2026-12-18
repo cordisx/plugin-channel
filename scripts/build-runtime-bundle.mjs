@@ -35,6 +35,11 @@ await build({
   define: { __CORDISX_GRAPH_STYLES__: "false" },
 });
 
+const CORDISX_UI_VIRTUAL_ID = "\0cordisx-production-shared:cordisx/ui";
+const PUBLIC_HOST_UI_COMPAT_EXPORTS = [
+  "WorkspaceColumns",
+];
+
 const graph = cordisXPluginViteConfig({
   root: process.cwd(),
   entry: "./src/channel-graph.ts",
@@ -43,6 +48,22 @@ const graph = cordisXPluginViteConfig({
 });
 await viteBuild({
   ...graph,
+  plugins: [
+    ...(graph.plugins ?? []),
+    {
+      name: "cordisx-public-ui-exports-compat",
+      transform(code, id) {
+        if (id !== CORDISX_UI_VIRTUAL_ID) return null;
+        const additions = [];
+        for (const symbol of PUBLIC_HOST_UI_COMPAT_EXPORTS) {
+          if (!new RegExp(`\\bexport\\s+const\\s+${symbol}\\b`, "u").test(code)) {
+            additions.push(`export const ${symbol} = runtime.ui.${symbol};`);
+          }
+        }
+        return additions.length > 0 ? `${code}\n${additions.join("\n")}\n` : null;
+      },
+    },
+  ],
   configFile: false,
   // Native module loading owns the indexed stylesheet. An older Host that
   // bundles this entry into an IIFE has no import.meta URL and uses the inline

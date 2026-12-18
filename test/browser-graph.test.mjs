@@ -2,6 +2,125 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import * as React from "react";
+import * as jsxRuntime from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+
+function createStubUiRuntime(includeWorkspaceColumns) {
+  const { createElement } = React;
+  const ui = {
+    Button: ({ children, ...rest }) => createElement("button", { type: "button", ...rest }, children),
+    Card: ({ as = "div", children, ...rest }) => createElement(as, rest, children),
+    Disclosure: ({ summary, children }) =>
+      createElement("details", null, createElement("summary", null, summary), children),
+    EmptyState: ({ title, description, action }) =>
+      createElement("div", { "data-empty-state": "true" }, title, description, action),
+    FieldList: () => createElement("dl", { "data-field-list": "true" }),
+    FilterToolbar: ({ search, actions }) => createElement("div", null, search, actions),
+    Heading: ({ level = 2, children, ...rest }) => createElement(`h${level}`, rest, children),
+    Icon: ({ name, ...rest }) => createElement("span", { "data-icon": name, ...rest }),
+    IdentityVisual: ({ size }) => createElement("span", { "data-identity-visual": "true", "data-size": size }),
+    SchemaForm: ({ identity }) => createElement("div", { "data-schema-form": identity }),
+    SearchField: ({ value, placeholder, ...rest }) =>
+      createElement("input", { type: "search", value, readOnly: true, placeholder, "aria-label": rest["aria-label"] }),
+    Select: ({ value, options = [], ...rest }) =>
+      createElement(
+        "select",
+        { value, readOnly: true, "aria-label": rest["aria-label"] },
+        options.map(opt => createElement("option", { key: opt.value, value: opt.value }, opt.label)),
+      ),
+    Stack: ({ children, ...rest }) => createElement("div", rest, children),
+    StatusBadge: ({ tone, children }) => createElement("span", { "data-badge-tone": tone }, children),
+    Text: ({ as = "span", children, ...rest }) => createElement(as, rest, children),
+  };
+  if (includeWorkspaceColumns) {
+    ui.WorkspaceColumns = props =>
+      createElement(
+        "div",
+        {
+          "data-host-workspace-columns": "true",
+          "data-middle-collapsible": String(Boolean(props.middleCollapsible)),
+        },
+        props.middle,
+        props.main,
+      );
+  }
+  return {
+    React,
+    jsxRuntime,
+    defineReactPage: component => component,
+    defineReactVisual: component => component,
+    ui,
+  };
+}
+
+function renderBuiltSettingsPage(apply) {
+  const pages = new Map();
+  const effects = [];
+  const snapshot = {
+    contract: "cordisx.channel-runtime-snapshot/v3",
+    schemaVersion: 3,
+    profileId: "profile-1",
+    hostGeneration: "gen-1",
+    revision: 1,
+    observedAt: "2026-01-01T00:00:00.000Z",
+    accounts: [{
+      connectionToken: "conn-feishu-1",
+      adapterKind: "feishu",
+      displayName: "Feishu Bot",
+      connectionState: "ready",
+      configurationState: "ready",
+      implementationStatus: "implemented",
+      generation: 1,
+      lastGoodRevision: 1,
+      inbound: { pending: 0, retrying: 0, deadLetter: 0 },
+      outbound: { pending: 0, retrying: 0, deadLetter: 0 },
+      availableOperations: ["connection.disable", "connection.reconnect"],
+    }],
+    bindings: [],
+    pendingAuthorizations: [],
+    availableOperations: ["target.credential.capture.create"],
+  };
+  const manager = {
+    snapshot: () => snapshot,
+    subscribe: () => ({ dispose() {} }),
+    issue: async () => ({ status: "unavailable" }),
+    execute: async () => ({ status: "applied", revision: 2 }),
+    queryLogs: async () => ({ entries: [] }),
+    exportLogs: async () => ({ status: "created" }),
+  };
+  const ctx = {
+    i18n: { define() {} },
+    notifications: { show() {} },
+    channelManager: { forOwnService: () => manager },
+    pages: {
+      register(metadata, component) {
+        pages.set(metadata.id, { metadata, component });
+        return () => pages.delete(metadata.id);
+      },
+    },
+    routes: { register() {} },
+    commands: { register() {} },
+    managerContent: { replaceProjection: () => () => {} },
+    effect: setup => effects.push(setup()),
+    slots: { register() {} },
+  };
+  try {
+    apply(ctx);
+    const settingsPage = pages.get("settings");
+    assert.ok(settingsPage, "settings page should be registered");
+    return renderToStaticMarkup(React.createElement(settingsPage.component, {
+      routeId: "channel:settings",
+      params: {},
+      signal: new AbortController().signal,
+      navigation: { navigate: async () => {}, back: async () => {} },
+      localization: { getSnapshot: () => ({ locale: "zh-CN" }) },
+      controls: { setHeaderActionLabel() {} },
+    }));
+  } finally {
+    for (const dispose of effects.reverse()) dispose();
+  }
+}
 
 test("the indexed browser graph keeps Channel styles in verified initial resources", async () => {
   const root = new URL("../dist/browser/", import.meta.url);
@@ -23,7 +142,37 @@ test("the indexed browser graph keeps Channel styles in verified initial resourc
   // The same entry retains a fallback for older Hosts that bundle it as an IIFE.
   assert.ok(/\.cxc-channel-react\s*\{/.test(graphModule), "graph retains the embedded Host CSS fallback");
   assert.ok(graphModule.includes("import.meta.url"), "graph can distinguish native module loading");
+  assert.match(
+    graphModule,
+    /\.ui\.WorkspaceColumns\b/,
+    "browser graph must expose Host WorkspaceColumns from shared cordisx/ui runtime",
+  );
   const legacyModule = await readFile(new URL("../dist/channel.js", import.meta.url), "utf8");
   assert.match(legacyModule, /\.cxc-channel-react\s*\{/);
   assert.match(legacyModule, /jsx\d*\("style"/);
+});
+
+test("the built browser graph uses Host WorkspaceColumns without duplicate sidebar header and falls back cleanly", async () => {
+  const previousRuntime = globalThis.__cordisxSharedReactRuntime;
+  const moduleUrl = new URL("../dist/browser/module.js", import.meta.url);
+  try {
+    globalThis.__cordisxSharedReactRuntime = createStubUiRuntime(true);
+    const hostedMod = await import(`${moduleUrl.href}?with-workspace-columns`);
+    const hostedHtml = renderBuiltSettingsPage(hostedMod.apply);
+    assert.match(hostedHtml, /data-host-workspace-columns="true"/);
+    assert.match(hostedHtml, /data-middle-collapsible="true"/);
+    assert.doesNotMatch(hostedHtml, /class="cxc-sidebar-header"/);
+    assert.doesNotMatch(hostedHtml, /class="cxc-workspace"/);
+
+    globalThis.__cordisxSharedReactRuntime = createStubUiRuntime(false);
+    const fallbackMod = await import(`${moduleUrl.href}?without-workspace-columns`);
+    const fallbackHtml = renderBuiltSettingsPage(fallbackMod.apply);
+    assert.doesNotMatch(fallbackHtml, /data-host-workspace-columns="true"/);
+    assert.match(fallbackHtml, /class="cxc-workspace"/);
+    assert.match(fallbackHtml, /class="cxc-sidebar-header"/);
+    assert.match(fallbackHtml, /data-icon="host:sidebar-collapse"/);
+  } finally {
+    if (previousRuntime === undefined) delete globalThis.__cordisxSharedReactRuntime;
+    else globalThis.__cordisxSharedReactRuntime = previousRuntime;
+  }
 });
