@@ -170,12 +170,16 @@ test("the indexed browser graph keeps Channel styles in verified initial resourc
   assert.match(css.toString("utf8"), /\.cxc-workspace-root\s*\{/);
   assert.match(css.toString("utf8"), /\.cxc-tree-fallback\s*\{/);
   assert.match(css.toString("utf8"), /\.cxc-list-search-panel\s*\{/);
+  assert.match(css.toString("utf8"), /\.cxc-sft-select-trigger\s*\{/);
+  assert.match(css.toString("utf8"), /--cx-surface-raised/);
   assert.match(css.toString("utf8"), /display\s*:\s*flex/);
   const graphModule = await readFile(new URL(artifact.entry, root), "utf8");
   // The same entry retains a fallback for older Hosts that bundle it as an IIFE.
   assert.ok(/\.cxc-channel-react\s*\{/.test(graphModule), "graph retains the embedded Host CSS fallback");
   assert.ok(graphModule.includes("import.meta.url"), "graph can distinguish native module loading");
-  for (const symbol of ["WorkspaceColumns", "IconButton", "BrandIcon", "NavTree", "NavTreeGroup", "NavTreeItem"]) {
+  for (
+    const symbol of ["WorkspaceColumns", "IconButton", "BrandIcon", "NavTree", "NavTreeGroup", "NavTreeItem", "Popover"]
+  ) {
     assert.match(
       graphModule,
       new RegExp(`\\.ui\\.${symbol}\\b`),

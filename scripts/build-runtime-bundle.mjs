@@ -43,6 +43,7 @@ const PUBLIC_HOST_UI_COMPAT_EXPORTS = [
   "NavTree",
   "NavTreeGroup",
   "NavTreeItem",
+  "Popover",
 ];
 
 const graph = cordisXPluginViteConfig({

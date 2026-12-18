@@ -252,6 +252,22 @@ test("device grouping activates only when >= 2 devices exist and disambiguates i
   assert.deepEqual(byDevice.map(group => group.node.nodeId), ["node-gear"]);
   assert.equal(byDevice[0].accounts.length, 1);
 
+  // Searching by Chinese Mesh device name ("二介") matches that server cleanly.
+  const byChineseDevice = workspaceModel.filterDeviceNodes(multiNodes, "zh-CN", "二介", "all");
+  assert.deepEqual(byChineseDevice.map(group => group.node.nodeId), ["node-offline"]);
+
+  // Searching by appId matches the remote account cleanly.
+  const byAppId = workspaceModel.filterDeviceNodes(multiNodes, "zh-CN", "cli_gear_123", "all");
+  assert.deepEqual(byAppId.map(group => group.node.nodeId), ["node-gear"]);
+  assert.equal(byAppId[0].accounts[0].displayName, "Gear Feishu Bot");
+
+  // Filtering by explicit deviceFilter isolates that device cleanly, and composes with stateFilter.
+  const onlyGear = workspaceModel.filterDeviceNodes(multiNodes, "zh-CN", "", "all", "node-gear");
+  assert.deepEqual(onlyGear.map(group => group.node.nodeId), ["node-gear"]);
+  assert.equal(onlyGear[0].accounts.length, 1);
+  const onlyGearDisabled = workspaceModel.filterDeviceNodes(multiNodes, "zh-CN", "", "disabled", "node-gear");
+  assert.equal(onlyGearDisabled.length, 0);
+
   // Unfiltered keeps all device groups including offline / empty peers for visibility and '+' creation.
   const unfiltered = workspaceModel.filterDeviceNodes(multiNodes, "zh-CN", "", "all");
   assert.equal(unfiltered.length, 3);
@@ -430,6 +446,87 @@ test("ChannelSidebar renders compact directory tree for >= 2 devices (no count p
   assert.match(groupedHtml, /data-device-add="node-gear"/);
   assert.match(groupedHtml, /disabled="" data-device-add="node-offline"/);
   assert.match(groupedHtml, /data-selected="true" data-connection-token="conn-shared-id" data-node-id="node-gear"/);
+});
+
+test("ChannelSidebar shows device filter tray row for >= 2 devices, auto-expands collapsed groups when filtering, and renders removable chips", () => {
+  const prevStorage = globalThis.sessionStorage;
+  globalThis.sessionStorage = {
+    getItem:
+      key => (key === "cordisx.channel.workspace.collapsed-devices/v1" ? JSON.stringify({ "node-gear": true }) : null),
+    setItem() {},
+  };
+  try {
+    // Unfiltered: collapsed device stays collapsed.
+    const collapsedUnfiltered = renderToStaticMarkup(
+      createElement(ChannelSidebar, {
+        accounts: [localAccount],
+        totalCount: 2,
+        selectedToken: localAccount.connectionToken,
+        selectedNodeId: "node-local",
+        devices: multiNodes,
+        deviceGroups: multiNodes.map(node => ({ node, accounts: node.accounts })),
+        groupedByDevice: true,
+        locale: "zh-CN",
+        query: "",
+        onQueryChange() {},
+        stateFilter: "all",
+        onStateFilterChange() {},
+        deviceFilter: "all",
+        onDeviceFilterChange() {},
+        searchOpen: true,
+        defaultFilterTrayOpen: true,
+        headerHosted: true,
+        canCreate: true,
+        onCreate() {},
+        canOpenSettings: true,
+        settingsLabelKey: "settings.title",
+        onSelect() {},
+      }),
+    );
+    assert.match(collapsedUnfiltered, /data-device-group="node-gear"[^>]*data-expanded="false"/);
+    assert.match(collapsedUnfiltered, /data-filter-id="state"/);
+    assert.match(collapsedUnfiltered, /data-filter-id="device"/);
+    assert.match(collapsedUnfiltered, /data-filter-glyph="device"/);
+    assert.match(collapsedUnfiltered, /全部设备/);
+
+    // Filtered by query / device: previously collapsed node-gear auto-expands so matching connections are visible.
+    const filteredExpanded = renderToStaticMarkup(
+      createElement(ChannelSidebar, {
+        accounts: [localAccount],
+        totalCount: 2,
+        selectedToken: remoteAccount.connectionToken,
+        selectedNodeId: "node-gear",
+        devices: multiNodes,
+        deviceGroups: [{ node: multiNodes[1], accounts: multiNodes[1].accounts }],
+        groupedByDevice: true,
+        locale: "zh-CN",
+        query: "gear-dev",
+        onQueryChange() {},
+        stateFilter: "ready",
+        onStateFilterChange() {},
+        deviceFilter: "node-gear",
+        onDeviceFilterChange() {},
+        searchOpen: false,
+        headerHosted: true,
+        canCreate: true,
+        onCreate() {},
+        canOpenSettings: true,
+        settingsLabelKey: "settings.title",
+        onSelect() {},
+      }),
+    );
+    assert.match(filteredExpanded, /data-device-group="node-gear"[^>]*data-expanded="true"/);
+    assert.match(filteredExpanded, /Gear Feishu Bot/);
+    assert.match(filteredExpanded, /data-channel-active-filter="true"/);
+    assert.match(filteredExpanded, /data-channel-active-filter-chips="true"/);
+    assert.match(filteredExpanded, /data-active-filter-id="state"/);
+    assert.match(filteredExpanded, /data-active-filter-id="device"/);
+    assert.match(filteredExpanded, /已连接/);
+    assert.match(filteredExpanded, /gear-dev/);
+  } finally {
+    if (prevStorage === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage = prevStorage;
+  }
 });
 
 test("RemoteChannelDetailPane renders remote header, device pill, tabs, form, and offline notice when peer is offline", () => {
