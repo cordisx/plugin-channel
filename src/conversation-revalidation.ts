@@ -35,13 +35,12 @@ export function useConversationRevalidation(
     };
     const periodic = () => {
       refresh();
-      later(3_000);
-      later(30_000, periodic);
+      later(12_000, periodic);
     };
     // Pick up the completion of the first background name/avatar lookup.
     later(3_000);
     later(6_000);
-    later(30_000, periodic);
+    later(12_000, periodic);
     window.addEventListener("focus", focused);
     document.addEventListener("visibilitychange", focused);
     const cleanup = () => {

@@ -4,7 +4,8 @@ import type {
   ChannelManagerSnapshotV3,
 } from "@cordisx/protocol/channel-manager/v2";
 import { Button, Card, EmptyState, FilterToolbar, Icon, SearchField, Stack, StatusBadge, Text } from "cordisx/ui";
-import { useEffect, useRef, useState } from "cordisx/react";
+import { useCallback, useEffect, useRef, useState } from "cordisx/react";
+import { useAutoRevalidate } from "../auto-revalidate.js";
 import { accountByToken, canExportLogs, canQueryLogs, operationFence, routeToken, useChannelModel } from "../model.js";
 import type { ChannelPageProps } from "../page-types.js";
 import { copy } from "../locales.js";
@@ -39,13 +40,16 @@ function ConnectionLogs(
   const [exporting, setExporting] = useState(false);
   const [failed, setFailed] = useState(false);
   const request = useRef(0);
+  const inFlight = useRef(false);
   const canQuery = canQueryLogs(account);
   const canExport = canExportLogs(account);
 
-  const load = async (next?: string, notify = false) => {
+  const load = useCallback(async (next?: string, notify = false, silent = false) => {
     if (!canQuery) return;
+    if (silent && inFlight.current) return;
     const id = ++request.current;
-    setLoading(true);
+    inFlight.current = true;
+    if (!silent) setLoading(true);
     try {
       const page = await props.manager.queryLogs({
         ...operationFence(snapshot),
@@ -62,14 +66,17 @@ function ConnectionLogs(
       setCursor(page.nextCursor);
       setFailed(false);
     } catch {
-      if (request.current === id) {
+      if (request.current === id && !silent) {
         setFailed(true);
         if (notify) notifyResult(props, "logs.query", false);
       }
     } finally {
-      if (request.current === id) setLoading(false);
+      if (request.current === id) {
+        inFlight.current = false;
+        if (!silent) setLoading(false);
+      }
     }
-  };
+  }, [canQuery, props, snapshot, account.connectionToken]);
 
   useEffect(() => {
     if (canQuery) void load();
@@ -81,8 +88,11 @@ function ConnectionLogs(
     }
     return () => {
       request.current += 1;
+      inFlight.current = false;
     };
   }, [snapshot.revision, canQuery]);
+
+  useAutoRevalidate(canQuery, () => void load(undefined, false, true));
 
   const exportLogs = async () => {
     if (!canExport || exporting) return;
@@ -133,26 +143,15 @@ function ConnectionLogs(
             />
           }
           actions={
-            <>
-              <Button
-                presentation="icon"
-                aria-label={copy(props.locale, "logs.refresh")}
-                title={copy(props.locale, "logs.refresh")}
-                disabled={!canQuery || loading}
-                onClick={() => void load(undefined, true)}
-              >
-                <Icon name="refresh" />
-              </Button>
-              <Button
-                presentation="icon"
-                aria-label={copy(props.locale, "export")}
-                title={copy(props.locale, "export")}
-                disabled={!canExport || exporting}
-                onClick={() => void exportLogs()}
-              >
-                <Icon name="host:save" />
-              </Button>
-            </>
+            <Button
+              presentation="icon"
+              aria-label={copy(props.locale, "export")}
+              title={copy(props.locale, "export")}
+              disabled={!canExport || exporting}
+              onClick={() => void exportLogs()}
+            >
+              <Icon name="host:save" />
+            </Button>
           }
         />
         <div className="cxc-channel-results" aria-busy={loading}>
@@ -171,6 +170,13 @@ function ConnectionLogs(
                     ? "logs.empty"
                     : "logs.no-match",
                 )}
+                action={failed && canQuery
+                  ? (
+                    <Button onClick={() => void load(undefined, true)}>
+                      {copy(props.locale, "configuration.retry")}
+                    </Button>
+                  )
+                  : undefined}
               />
             )
             : filtered.map(entry => (

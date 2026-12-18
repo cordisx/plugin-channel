@@ -3,15 +3,10 @@ import type { ChannelManagerV6 } from "@cordisx/protocol/channel-manager/v6";
 import type { ChannelManagerV7 } from "@cordisx/protocol/channel-manager/v7";
 import type { ChannelManagerV11 } from "@cordisx/protocol/channel-manager/v11";
 import { useEffect, useMemo, useRef, useState } from "cordisx/react";
-import { Icon } from "cordisx/ui";
-import { resolveIconButton, resolveWorkspaceColumns } from "../host-workspace.js";
+import { Button, Icon } from "cordisx/ui";
+import { resolveWorkspaceColumns } from "../host-workspace.js";
 import { copy } from "../locales.js";
-import {
-  buildDeviceNodes,
-  formatDeviceGroupLabel,
-  type MeshChannelNode,
-  useMeshChannelOverview,
-} from "../mesh-channels.js";
+import { buildDeviceNodes, type MeshChannelNode, useMeshChannelOverview } from "../mesh-channels.js";
 import { availablePlatforms, routeToken } from "../model.js";
 import type { ChannelPageProps } from "../page-types.js";
 import {
@@ -38,7 +33,8 @@ import {
 } from "../workspace-model.js";
 import { ChannelDetailPane } from "./channel-detail-pane.js";
 import { ChannelSidebar } from "./channel-sidebar.js";
-import { ChannelCreate } from "./create.js";
+import { ChannelCreate, type ChannelCreateActions } from "./create.js";
+import { DetailDeviceIndicator, DetailLeadingNavButton } from "./detail-header.js";
 import { RemoteChannelDetailPane } from "./remote-channel-detail-pane.js";
 
 function initialNarrowViewport(): boolean {
@@ -55,7 +51,6 @@ export function ChannelList(props: ChannelPageProps) {
   const { snapshot, accounts: localAccounts } = useChannelWorkspaceModel(manager);
   const { overview: meshOverview, refresh: refreshMesh } = useMeshChannelOverview(true);
   const HostWorkspaceColumns = useMemo(() => resolveWorkspaceColumns(), []);
-  const HostIconButton = useMemo(() => resolveIconButton(), []);
   const useHostColumns = HostWorkspaceColumns !== undefined;
   const headerBridge = props.headerBridge;
 
@@ -79,6 +74,7 @@ export function ChannelList(props: ChannelPageProps) {
   );
   const [requestedTab, setRequestedTab] = useState<ChannelDetailTab | undefined>(() => initialSelection.tab);
   const [creatingTargetNodeId, setCreatingTargetNodeId] = useState<string | undefined>(undefined);
+  const [createActions, setCreateActions] = useState<ChannelCreateActions | undefined>(undefined);
   const [query, setQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<ChannelStateFilter>("all");
   const [deviceFilter, setDeviceFilter] = useState<ChannelDeviceFilter>("all");
@@ -274,54 +270,19 @@ export function ChannelList(props: ChannelPageProps) {
       >
         <header className="cxc-detail-header">
           <div className="cxc-detail-header-leading">
-            {narrow
-              ? HostIconButton
-                ? (
-                  <HostIconButton
-                    icon={<Icon name="host:back" className="cxc-toolbar-icon" />}
-                    label={copy(locale, "sidebar.back")}
-                    onClick={() => {
-                      setCreatingTargetNodeId(undefined);
-                      setShowingDetail(false);
-                    }}
-                  />
-                )
-                : (
-                  <button
-                    type="button"
-                    className="cxc-detail-icon-btn"
-                    aria-label={copy(locale, "sidebar.back")}
-                    title={copy(locale, "sidebar.back")}
-                    onClick={() => {
-                      setCreatingTargetNodeId(undefined);
-                      setShowingDetail(false);
-                    }}
-                  >
-                    <Icon name="host:back" className="cxc-toolbar-icon" />
-                  </button>
-                )
-              : desktopListCollapsed
-              ? HostIconButton
-                ? (
-                  <HostIconButton
-                    icon={<Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />}
-                    label={copy(locale, "sidebar.expand")}
-                    aria-expanded="false"
-                    onClick={() => setListCollapsed(false)}
-                  />
-                )
-                : (
-                  <button
-                    type="button"
-                    className="cxc-detail-icon-btn"
-                    aria-label={copy(locale, "sidebar.expand")}
-                    title={copy(locale, "sidebar.expand")}
-                    aria-expanded="false"
-                    onClick={() => setListCollapsed(false)}
-                  >
-                    <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
-                  </button>
-                )
+            {narrow || desktopListCollapsed
+              ? (
+                <DetailLeadingNavButton
+                  locale={locale}
+                  narrow={narrow}
+                  listCollapsed={desktopListCollapsed}
+                  onReturnToList={() => {
+                    setCreatingTargetNodeId(undefined);
+                    setShowingDetail(false);
+                  }}
+                  onExpandList={() => setListCollapsed(false)}
+                />
+              )
               : null}
             <span className="cxc-sidebar-title-icon-slot" aria-hidden="true">
               <Icon name="host:new" className="cxc-sidebar-title-icon" />
@@ -329,20 +290,35 @@ export function ChannelList(props: ChannelPageProps) {
             <div className="cxc-detail-header-identity">
               <h2 className="cxc-detail-title">{copy(locale, "create")}</h2>
               {createDevice && groupedByDevice
-                ? (
-                  <div className="cxc-detail-meta">
-                    <span className="cxc-detail-device-pill" data-online={createDevice.online ? "true" : "false"}>
-                      <span
-                        className="cxc-device-dot"
-                        data-online={createDevice.online ? "true" : "false"}
-                        aria-hidden="true"
-                      />
-                      <span>{formatDeviceGroupLabel(createDevice, locale)}</span>
-                    </span>
-                  </div>
-                )
+                ? <DetailDeviceIndicator node={createDevice} locale={locale} />
                 : null}
             </div>
+          </div>
+          <div className="cxc-detail-header-actions" data-channel-detail-actions="true">
+            <Button
+              variant="secondary"
+              className="cxc-detail-header-btn"
+              disabled={createActions?.busy ?? false}
+              data-channel-form-action="cancel"
+              onClick={() => {
+                if (createActions?.onCancel) createActions.onCancel();
+                else {
+                  setCreatingTargetNodeId(undefined);
+                  if (narrow) setShowingDetail(false);
+                }
+              }}
+            >
+              {copy(locale, "cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              className="cxc-detail-header-btn"
+              disabled={!(createActions?.canSubmit ?? false)}
+              data-channel-form-action="create"
+              onClick={() => createActions?.onSubmit()}
+            >
+              {copy(locale, "create.save")}
+            </Button>
           </div>
         </header>
         <div className="cxc-detail-body">
@@ -352,6 +328,7 @@ export function ChannelList(props: ChannelPageProps) {
               embedded
               devices={devices}
               initialTargetNodeId={creatingTargetNodeId}
+              onCreateActionsChange={setCreateActions}
               onCreated={created => {
                 setCreatingTargetNodeId(undefined);
                 if (created) setSelection(created);
@@ -397,7 +374,7 @@ export function ChannelList(props: ChannelPageProps) {
         onCreate={() => handleCreate()}
         allowConnectionControl={allowConnectionControl}
         allowConnectionReconnect={allowConnectionReconnect}
-        deviceLabel={groupedByDevice && selectedNode ? formatDeviceGroupLabel(selectedNode, locale) : undefined}
+        deviceNode={groupedByDevice ? selectedNode : undefined}
       />
     );
 

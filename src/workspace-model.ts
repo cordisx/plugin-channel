@@ -8,7 +8,8 @@ import type {
   ChannelManagerSnapshotV4,
   ChannelManagerV3,
 } from "@cordisx/protocol/channel-manager/v3";
-import { useEffect, useMemo, useSyncExternalStore } from "cordisx/react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "cordisx/react";
+import { DEFAULT_AUTO_REVALIDATE_INTERVAL_MS, useAutoRevalidate } from "./auto-revalidate.js";
 import { copy } from "./locales.js";
 import { formatDeviceGroupLabel, type MeshChannelAccount, type MeshChannelNode } from "./mesh-channels.js";
 import { stateLabel } from "./model.js";
@@ -367,22 +368,33 @@ export function useChannelWorkspaceModel(manager: ChannelManagerV2): ChannelIden
 
   const data = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
 
+  const hasIdentity = supportsIdentitySnapshot(manager);
+  const lifetimeRef = useRef<AbortController | undefined>(undefined);
+  const pendingRef = useRef(false);
+
   useEffect(() => {
-    if (!supportsIdentitySnapshot(manager)) return;
     const lifetime = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = () => {
-      if (lifetime.signal.aborted) return;
-      void manager.refreshIdentity(lifetime.signal).catch(() => undefined).finally(() => {
-        if (!lifetime.signal.aborted) timer = setTimeout(poll, 30_000);
-      });
-    };
-    poll();
+    lifetimeRef.current = lifetime;
+    pendingRef.current = false;
     return () => {
       lifetime.abort();
-      if (timer !== undefined) clearTimeout(timer);
+      if (lifetimeRef.current === lifetime) lifetimeRef.current = undefined;
     };
   }, [manager]);
+
+  const revalidateIdentity = useCallback(() => {
+    const lifetime = lifetimeRef.current;
+    if (!supportsIdentitySnapshot(manager) || !lifetime || lifetime.signal.aborted || pendingRef.current) return;
+    pendingRef.current = true;
+    void manager.refreshIdentity(lifetime.signal).catch(() => undefined).finally(() => {
+      if (lifetimeRef.current === lifetime) pendingRef.current = false;
+    });
+  }, [manager]);
+
+  useAutoRevalidate(hasIdentity, revalidateIdentity, {
+    intervalMs: DEFAULT_AUTO_REVALIDATE_INTERVAL_MS,
+    revalidateOnMount: true,
+  });
 
   return data;
 }

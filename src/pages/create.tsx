@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useState } from "cordisx/react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "cordisx/react";
 import { Button, EmptyState, SchemaForm, Select, Text } from "cordisx/ui";
 import { type ChannelPlatform, createSchema, remoteCreateSchema } from "../forms.js";
 import { copy } from "../locales.js";
@@ -21,11 +21,19 @@ import type { ChannelPageProps } from "../page-types.js";
 import { ChannelShell } from "../shell.js";
 import type { ChannelConnectionSelection } from "../workspace-model.js";
 
+export interface ChannelCreateActions {
+  readonly canSubmit: boolean;
+  readonly busy: boolean;
+  readonly onSubmit: () => void;
+  readonly onCancel?: (() => void) | undefined;
+}
+
 export interface ChannelCreateProps extends ChannelPageProps {
   readonly devices?: readonly MeshChannelNode[] | undefined;
   readonly initialTargetNodeId?: string | undefined;
   readonly onCreated?: ((selection?: ChannelConnectionSelection) => void) | undefined;
   readonly onCancel?: (() => void) | undefined;
+  readonly onCreateActionsChange?: ((actions: ChannelCreateActions | undefined) => void) | undefined;
 }
 
 const REMOTE_PLATFORMS: readonly ChannelPlatform[] = ["feishu", "lark", "simulator"];
@@ -117,10 +125,10 @@ export function ChannelCreate(props: ChannelCreateProps) {
     ? platforms.includes(selectedPlatform)
     : platforms.includes(selectedPlatform) && canCreateConnection(snapshot, selectedPlatform);
   const remoteFieldsReady = !needsRemoteCredentials || (appId !== "" && appSecret !== "");
+  const canSubmit = !busy && valid && available && name !== "" && remoteFieldsReady;
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy || !valid || !available || name === "" || !remoteFieldsReady) return;
+  const performSubmit = async () => {
+    if (!canSubmit) return;
     setBusy(true);
     try {
       if (isRemoteTarget && targetNode) {
@@ -172,6 +180,39 @@ export function ChannelCreate(props: ChannelCreateProps) {
     }
   };
 
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void performSubmit();
+  };
+
+  const submitRef = useRef(() => void performSubmit());
+  submitRef.current = () => void performSubmit();
+  const cancelRef = useRef(props.onCancel);
+  cancelRef.current = props.onCancel;
+  const reportActionsRef = useRef(props.onCreateActionsChange);
+  reportActionsRef.current = props.onCreateActionsChange;
+
+  useEffect(() => {
+    const report = reportActionsRef.current;
+    if (!report) return;
+    if (platforms.length === 0) {
+      report(undefined);
+      return;
+    }
+    report({
+      canSubmit,
+      busy,
+      onSubmit: () => submitRef.current(),
+      ...(cancelRef.current === undefined ? {} : { onCancel: () => cancelRef.current?.() }),
+    });
+  }, [platforms.length, canSubmit, busy]);
+
+  useEffect(() => () => {
+    reportActionsRef.current?.(undefined);
+  }, []);
+
+  const headerOwnedActions = props.onCreateActionsChange !== undefined;
+
   const deviceOptions = selectableDevices.map(device => ({
     value: device.nodeId,
     label: formatDeviceGroupLabel(device, props.locale),
@@ -219,22 +260,22 @@ export function ChannelCreate(props: ChannelCreateProps) {
             {!isRemoteTarget && selectedPlatform !== "simulator"
               ? <Text tone="muted">{copy(props.locale, "credential.create.help")}</Text>
               : null}
-            <div className="cxc-channel-actions">
-              {props.onCancel
-                ? (
-                  <Button variant="secondary" type="button" disabled={busy} onClick={props.onCancel}>
-                    {copy(props.locale, "cancel")}
+            {headerOwnedActions
+              ? null
+              : (
+                <div className="cxc-channel-actions">
+                  {props.onCancel
+                    ? (
+                      <Button variant="secondary" type="button" disabled={busy} onClick={props.onCancel}>
+                        {copy(props.locale, "cancel")}
+                      </Button>
+                    )
+                    : null}
+                  <Button variant="primary" type="submit" disabled={!canSubmit}>
+                    {copy(props.locale, "create.save")}
                   </Button>
-                )
-                : null}
-              <Button
-                variant="primary"
-                type="submit"
-                disabled={busy || !valid || !available || name === "" || !remoteFieldsReady}
-              >
-                {copy(props.locale, "create.save")}
-              </Button>
-            </div>
+                </div>
+              )}
           </form>
         )}
     </ChannelShell>
