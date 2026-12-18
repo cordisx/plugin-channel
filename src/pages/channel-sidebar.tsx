@@ -9,18 +9,15 @@ import {
   type FilteredBotTreeNode,
   type FilteredDeviceTreeGroup,
 } from "../channel-tree-conversations.js";
-import { canonicalBotOrderId, type ChannelTreeOrder, sortWithPinAndTreeOrder } from "../channel-tree-order.js";
+import { canonicalBotOrderId, sortWithPinAndTreeOrder } from "../channel-tree-order.js";
 import { resolveBrandIcon, resolveIconButton, resolveNavTree } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import { formatDeviceGroupLabel, type MeshChannelNode } from "../mesh-channels.js";
 import {
-  type ChannelDeviceFilter,
-  type ChannelPinnedItems,
-  type ChannelStateFilter,
   connectionDisplayName,
   connectionSummaryText,
+  connectionToggleOperation,
   EMPTY_PINNED_ITEMS,
-  type FilteredDeviceGroup,
   findBotPinIndex,
   findConversationPinIndex,
   readCollapsedDevices,
@@ -28,6 +25,8 @@ import {
   writeCollapsedDevices,
 } from "../workspace-model.js";
 import { ChannelSidebarActiveFilters, ChannelSidebarSearchPanel } from "./channel-sidebar-filter.js";
+import type { ChannelSidebarProps } from "./channel-sidebar-props.js";
+export type { ChannelSidebarProps } from "./channel-sidebar-props.js";
 import {
   ChannelConversationTreeLeaf,
   ChannelSidebarHeader,
@@ -43,62 +42,6 @@ import {
   type ChannelTreeMenuHandlers,
   ChannelTreeMoreButton,
 } from "./channel-tree-menu.js";
-
-export interface ChannelSidebarProps {
-  readonly accounts: readonly ChannelManagerAccountV4[];
-  readonly totalCount: number;
-  readonly selectedToken: string | undefined;
-  readonly selectedNodeId?: string | undefined;
-  readonly selectedConversationId?: string | undefined;
-  readonly paneMode?: "chat" | "settings" | undefined;
-  readonly devices?: readonly MeshChannelNode[] | undefined;
-  readonly allDevices?: readonly MeshChannelNode[] | undefined;
-  readonly hiddenNodeIds?: readonly string[] | undefined;
-  readonly pinnedItems?: ChannelPinnedItems | undefined;
-  readonly treeOrder?: ChannelTreeOrder | undefined;
-  readonly onTreeOrderChange?: ((next: ChannelTreeOrder) => void) | undefined;
-  readonly onTogglePinDevice?: ((nodeId: string) => void) | undefined;
-  readonly onTogglePinBot?: ((connectionToken: string, nodeId?: string) => void) | undefined;
-  readonly onTogglePinConversation?:
-    | ((connectionToken: string, conversationId: string, nodeId?: string) => void)
-    | undefined;
-  readonly onHideDevice?: ((nodeId: string) => void) | undefined;
-  readonly onToggleDeviceHidden?: ((nodeId: string) => void) | undefined;
-  readonly onShowAllDevices?: (() => void) | undefined;
-  readonly deviceGroups?: readonly FilteredDeviceGroup[] | undefined;
-  readonly treeGroups?: readonly FilteredDeviceTreeGroup[] | undefined;
-  readonly flatBotNodes?: readonly FilteredBotTreeNode[] | undefined;
-  readonly groupedByDevice?: boolean | undefined;
-  readonly treeDepth?: ChannelTreeDepth | undefined;
-  readonly conversationsByBot?: Readonly<Record<string, BotConversationsState>> | undefined;
-  readonly expandedBots?: Readonly<Record<string, boolean>> | undefined;
-  readonly onBotExpandedChange?: ((connectionToken: string, expanded: boolean, nodeId?: string) => void) | undefined;
-  readonly onSelectConversation?:
-    | ((connectionToken: string, conversationId: string, nodeId?: string) => void)
-    | undefined;
-  readonly onOpenBotSettings?: ((connectionToken: string, nodeId?: string) => void) | undefined;
-  readonly onRetryBotConversations?: ((botKey: string) => void) | undefined;
-  readonly onLoadMoreBotConversations?: ((botKey: string) => void) | undefined;
-  readonly locale: string;
-  readonly query: string;
-  readonly onQueryChange: (next: string) => void;
-  readonly stateFilter: ChannelStateFilter;
-  readonly onStateFilterChange: (next: ChannelStateFilter) => void;
-  readonly deviceFilter?: ChannelDeviceFilter | undefined;
-  readonly onDeviceFilterChange?: ((next: ChannelDeviceFilter) => void) | undefined;
-  readonly defaultFilterTrayOpen?: boolean | undefined;
-  readonly searchOpen?: boolean | undefined;
-  readonly onSearchOpenChange?: ((open: boolean) => void) | undefined;
-  readonly headerHosted: boolean;
-  readonly canCreate: boolean;
-  readonly onCreate?: ((nodeId?: string) => void) | undefined;
-  readonly canCreateOnDevice?: ((node: MeshChannelNode) => boolean) | undefined;
-  readonly canOpenSettings: boolean;
-  readonly settingsLabelKey: "settings.title" | "policy.configure";
-  readonly onOpenSettings?: (() => void) | undefined;
-  readonly onSelect: (connectionToken: string, nodeId?: string) => void;
-  readonly onCollapseList?: (() => void) | undefined;
-}
 
 interface FlatConversationEntry {
   readonly key: string;
@@ -140,6 +83,11 @@ export function ChannelSidebar({
   onBotExpandedChange,
   onSelectConversation,
   onOpenBotSettings,
+  onReconnectBot,
+  onToggleBotConnection,
+  canReconnectBot,
+  botToggleOperation,
+  onOpenConversationSettings,
   onRetryBotConversations,
   onLoadMoreBotConversations,
   locale,
@@ -193,7 +141,9 @@ export function ChannelSidebar({
     onTogglePinConversation,
     onHideDevice,
     onCreateOnDevice: onCreate,
-    onOpenBotSettings,
+    onReconnectBot,
+    onToggleBotConnection,
+    onOpenConversationSettings,
   };
 
   const isTriggerMenuOpen = (key: string): boolean =>
@@ -490,7 +440,8 @@ export function ChannelSidebar({
             && contextMenu.connectionToken === account.connectionToken
             && (contextMenu.nodeId ?? effectiveNodeId) === effectiveNodeId;
           const isConvMenuOpen = isConvPopoverOpen || isConvContextOpen;
-          const convMoreAction = onTogglePinConversation
+          const hasConvMenu = onTogglePinConversation !== undefined || onOpenConversationSettings !== undefined;
+          const convMoreAction = hasConvMenu
             ? (
               <ChannelTreeMoreButton
                 open={isConvPopoverOpen}
@@ -535,7 +486,7 @@ export function ChannelSidebar({
               }}
               onKeyDown={event => handleLeafKeyDown(event, leafKey)}
               moreAction={convMoreAction}
-              onContextMenu={onTogglePinConversation
+              onContextMenu={hasConvMenu
                 ? event => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -607,7 +558,20 @@ export function ChannelSidebar({
         />
       )
       : undefined;
-    const moreBotBtn = onTogglePinBot
+    const defaultCanReconnect = account.availableOperations.includes("connection.reconnect")
+      && account.connectionState !== "disabled"
+      && account.connectionState !== "stopped"
+      && (deviceNode === undefined || deviceNode.isSelf || (deviceNode.online && deviceNode.remoteWritable !== false));
+    const canReconnect = canReconnectBot ? canReconnectBot(account, deviceNode) : defaultCanReconnect;
+    const defaultToggleOp = (() => {
+      const op = connectionToggleOperation(account);
+      return account.availableOperations.includes(op) ? op : undefined;
+    })();
+    const toggleOp = botToggleOperation ? botToggleOperation(account, deviceNode) : defaultToggleOp;
+    const hasBotMenu = onTogglePinBot !== undefined
+      || (canReconnect && onReconnectBot !== undefined)
+      || (toggleOp !== undefined && onToggleBotConnection !== undefined);
+    const moreBotBtn = hasBotMenu
       ? (
         <ChannelTreeMoreButton
           open={isBotPopoverOpen}
@@ -619,6 +583,8 @@ export function ChannelSidebar({
             nodeId,
             connectionToken: account.connectionToken,
             pinned: isBotPinned,
+            canReconnect,
+            toggleOperation: toggleOp,
           }}
           locale={locale}
           handlers={treeMenuHandlers}
@@ -641,7 +607,7 @@ export function ChannelSidebar({
         </div>
       )
       : undefined;
-    const handleBotContextMenu = onTogglePinBot
+    const handleBotContextMenu = hasBotMenu
       ? (event: { preventDefault: () => void; stopPropagation: () => void; clientX: number; clientY: number }) => {
         event.preventDefault();
         event.stopPropagation();
@@ -652,6 +618,8 @@ export function ChannelSidebar({
           nodeId,
           connectionToken: account.connectionToken,
           pinned: isBotPinned,
+          canReconnect,
+          toggleOperation: toggleOp,
         });
       }
       : undefined;
@@ -677,7 +645,9 @@ export function ChannelSidebar({
         id={bKey}
         label={title}
         title={tooltip}
-        icon={<ConnectionBotVisual account={account} HostBrandIcon={HostBrandIcon} />}
+        icon={
+          <ConnectionBotVisual account={account} HostBrandIcon={HostBrandIcon} pinned={isBotPinned} locale={locale} />
+        }
         expanded={expanded}
         active={selected}
         pinned={isBotPinned}
@@ -787,9 +757,15 @@ export function ChannelSidebar({
 
     const childrenContent = bots.length === 0
       ? (
-        <p className="cxc-tree-group-empty">
+        <p
+          className="cxc-tree-group-empty"
+          data-device-loading={node.loading ? "true" : undefined}
+          aria-busy={node.loading ? true : undefined}
+        >
           {!node.online
             ? copy(locale, "device.offline")
+            : node.loading
+            ? copy(locale, "conversation.loading")
             : node.error
             ? copy(locale, "device.unreachable")
             : copy(locale, "device.empty")}
@@ -813,7 +789,7 @@ export function ChannelSidebar({
         locale={locale}
         id={node.nodeId}
         label={deviceLabel}
-        icon={<DeviceFolderVisual node={node} locale={locale} />}
+        icon={<DeviceFolderVisual node={node} locale={locale} pinned={isDevicePinned} />}
         expanded={expanded}
         active={groupHasSelected}
         pinned={isDevicePinned}

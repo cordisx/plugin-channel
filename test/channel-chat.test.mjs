@@ -73,6 +73,9 @@ const hooks = registerHooks({
           }
           export function SearchField({ value, placeholder, ...rest }) {
             return createElement("input", { type: "search", value, readOnly: true, placeholder, "aria-label": rest["aria-label"] });
+          }
+          export function SchemaForm({ identity, fields = [] }) {
+            return createElement("div", { "data-schema-form": identity, "data-field-count": String(fields.length) });
           }`,
       };
     }

@@ -5,6 +5,6 @@ import "./channel-workspace.css";
 import "./channel-sidebar-filter.css";
 import "./channel-mesh.css";
 import "./channel-chat.css";
-import "./channel-chat-timeline.css";
+import "./channel-chat-composer.css";
 import "./channel-chat-settings.css";
 export * from "./channel.js";

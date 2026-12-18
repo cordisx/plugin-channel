@@ -4,13 +4,13 @@ import workspaceStyles from "./channel-workspace.css?inline";
 import filterStyles from "./channel-sidebar-filter.css?inline";
 import meshStyles from "./channel-mesh.css?inline";
 import chatStyles from "./channel-chat.css?inline";
-import chatTimelineStyles from "./channel-chat-timeline.css?inline";
+import chatComposerStyles from "./channel-chat-composer.css?inline";
 import chatSettingsStyles from "./channel-chat-settings.css?inline";
 
 declare const __CORDISX_GRAPH_STYLES__: boolean | undefined;
 
 const COMBINED_STYLES =
-  `${styles}\n${workspaceStyles}\n${filterStyles}\n${meshStyles}\n${chatStyles}\n${chatTimelineStyles}\n${chatSettingsStyles}`;
+  `${styles}\n${workspaceStyles}\n${filterStyles}\n${meshStyles}\n${chatStyles}\n${chatComposerStyles}\n${chatSettingsStyles}`;
 
 export function ChannelShell(props: {
   readonly children: ReactNode;

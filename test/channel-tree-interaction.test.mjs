@@ -456,7 +456,7 @@ const botLocal = {
   lastGoodRevision: 1,
   inbound: { pending: 0, retrying: 0, deadLetter: 0 },
   outbound: { pending: 0, retrying: 0, deadLetter: 0 },
-  availableOperations: ["connection.disable"],
+  availableOperations: ["connection.disable", "connection.reconnect"],
 };
 
 const botGear = {
@@ -513,6 +513,9 @@ test("clicking [•••] on Level-1 Device, Level-2 Bot, and Level-3 Conversat
     hideDeviceCalls: [],
     createCalls: [],
     openSettingsCalls: [],
+    reconnectBotCalls: [],
+    toggleBotCalls: [],
+    openConvSettingsCalls: [],
     portalOpens: [],
   };
 
@@ -618,6 +621,10 @@ test("clicking [•••] on Level-1 Device, Level-2 Bot, and Level-3 Conversat
       onTogglePinConversation: (token, convId, nodeId) => events.pinConvCalls.push({ token, convId, nodeId }),
       onHideDevice: nodeId => events.hideDeviceCalls.push(nodeId),
       onOpenBotSettings: (token, nodeId) => events.openSettingsCalls.push({ token, nodeId }),
+      onReconnectBot: (token, nodeId) => events.reconnectBotCalls.push({ token, nodeId }),
+      onToggleBotConnection: (token, op, nodeId) => events.toggleBotCalls.push({ token, op, nodeId }),
+      onOpenConversationSettings: (token, convId, nodeId) =>
+        events.openConvSettingsCalls.push({ token, convId, nodeId }),
     })
   );
 
@@ -665,13 +672,30 @@ test("clicking [•••] on Level-1 Device, Level-2 Bot, and Level-3 Conversat
     assert.equal(events.botExpandCalls.length, 0);
     assert.equal(harness.findAll(node => node.props["data-channel-bot-context-menu"]).length, 0);
 
-    // Re-open and click "渠道设置".
+    // Re-open Bot [•••]: NO duplicate "渠道设置", DOES offer "重新连接" and "停用连接".
     harness.dispatchClick(
       harness.findOne(node => node.type === "button" && node.props["aria-label"] === "分组操作: CordisX Channel 联调"),
     );
-    const settingsItem = harness.findOne(node => node.props["data-bot-context-action"] === "settings");
-    harness.dispatchClick(settingsItem);
-    assert.deepEqual(events.openSettingsCalls, [{ token: "conn-feishu-1", nodeId: "node-local" }]);
+    assert.equal(
+      harness.findAll(node => node.props["data-bot-context-action"] === "settings").length,
+      0,
+      "Level-2 Bot [•••] menu must not duplicate 渠道设置",
+    );
+    const reconnectItem = harness.findOne(node => node.props["data-bot-context-action"] === "reconnect");
+    harness.dispatchClick(reconnectItem);
+    assert.deepEqual(events.reconnectBotCalls, [{ token: "conn-feishu-1", nodeId: "node-local" }]);
+    assert.equal(events.botExpandCalls.length, 0);
+
+    // Re-open Bot [•••] and click "停用连接".
+    harness.dispatchClick(
+      harness.findOne(node => node.type === "button" && node.props["aria-label"] === "分组操作: CordisX Channel 联调"),
+    );
+    const toggleItem = harness.findOne(node => node.props["data-bot-context-action"] === "toggle");
+    assert.equal(toggleItem.props["data-bot-operation"], "connection.disable");
+    harness.dispatchClick(toggleItem);
+    assert.deepEqual(events.toggleBotCalls, [
+      { token: "conn-feishu-1", op: "connection.disable", nodeId: "node-local" },
+    ]);
     assert.equal(events.botExpandCalls.length, 0);
 
     // --- 2. Level-1 Device [•••] ("分组操作: gear-dev") ---

@@ -13,8 +13,14 @@ import {
 import { type ChannelTreeOrder, readTreeOrder, writeTreeOrder } from "../channel-tree-order.js";
 import { resolveWorkspaceColumns } from "../host-workspace.js";
 import { copy } from "../locales.js";
-import { buildDeviceNodes, type MeshChannelNode, useMeshChannelOverview } from "../mesh-channels.js";
-import { availablePlatforms, routeToken } from "../model.js";
+import {
+  buildDeviceNodes,
+  type MeshChannelNode,
+  runRemoteChannelAction,
+  useMeshChannelOverview,
+} from "../mesh-channels.js";
+import { availablePlatforms, operationFence, routeToken } from "../model.js";
+import { notifyResult } from "../notifications.js";
 import type { ChannelPageProps } from "../page-types.js";
 import {
   configurationConnectionControl,
@@ -29,6 +35,7 @@ import {
   type ChannelDeviceFilter,
   type ChannelPinnedItems,
   type ChannelStateFilter,
+  connectionToggleOperation,
   filterVisibleDeviceNodes,
   findConversationPinIndex,
   readHiddenNodeIds,
@@ -109,6 +116,7 @@ export function ChannelList(props: ChannelPageProps) {
   const [expandedBotOverrides, setExpandedBotOverrides] = useState<Readonly<Record<string, boolean>>>({});
   const [requestedTab, setRequestedTab] = useState<ChannelDetailTab | undefined>(() => initialSelection.tab);
   const [paneMode, setPaneMode] = useState<"chat" | "settings">("chat");
+  const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
   const [creatingTargetNodeId, setCreatingTargetNodeId] = useState<string | undefined>(undefined);
   const [createActions, setCreateActions] = useState<ChannelCreateActions | undefined>(undefined);
   const [query, setQuery] = useState("");
@@ -345,6 +353,7 @@ export function ChannelList(props: ChannelPageProps) {
       ?.accounts.find(account => account.connectionToken === connectionToken);
     const mustSettings = shouldDefaultToSettingsMode(targetAccount);
     setCreatingTargetNodeId(undefined);
+    setChatSettingsOpen(false);
     setPaneMode(mustSettings ? "settings" : "chat");
     setSelection({ nodeId: targetNodeId, connectionToken });
     if (narrow) setShowingDetail(true);
@@ -359,6 +368,7 @@ export function ChannelList(props: ChannelPageProps) {
     const mustSettings = shouldDefaultToSettingsMode(targetAccount);
     setExpandedBotOverrides(current => ({ ...current, [key]: expanded }));
     setCreatingTargetNodeId(undefined);
+    setChatSettingsOpen(false);
     setSelection({ nodeId: targetNodeId, connectionToken });
     setPaneMode(mustSettings ? "settings" : "chat");
     if (narrow && mustSettings) setShowingDetail(true);
@@ -368,6 +378,7 @@ export function ChannelList(props: ChannelPageProps) {
     const targetNodeId = resolveTargetNodeId(nodeId);
     const key = selectionKey(targetNodeId, connectionToken);
     setCreatingTargetNodeId(undefined);
+    setChatSettingsOpen(false);
     setSelection({ nodeId: targetNodeId, connectionToken });
     setSelectedConversationByBot(current => ({ ...current, [key]: conversationId }));
     setExpandedBotOverrides(current => ({ ...current, [key]: true }));
@@ -375,12 +386,78 @@ export function ChannelList(props: ChannelPageProps) {
     if (narrow) setShowingDetail(true);
   };
 
+  const handleOpenConversationSettings = (connectionToken: string, conversationId: string, nodeId?: string) => {
+    const targetNodeId = resolveTargetNodeId(nodeId);
+    const key = selectionKey(targetNodeId, connectionToken);
+    setCreatingTargetNodeId(undefined);
+    setSelection({ nodeId: targetNodeId, connectionToken });
+    setSelectedConversationByBot(current => ({ ...current, [key]: conversationId }));
+    setExpandedBotOverrides(current => ({ ...current, [key]: true }));
+    setPaneMode("chat");
+    setChatSettingsOpen(true);
+    if (narrow) setShowingDetail(true);
+  };
+
   const handleOpenBotSettings = (connectionToken: string, nodeId?: string) => {
     const targetNodeId = resolveTargetNodeId(nodeId);
     setCreatingTargetNodeId(undefined);
+    setChatSettingsOpen(false);
     setSelection({ nodeId: targetNodeId, connectionToken });
     setPaneMode("settings");
     if (narrow) setShowingDetail(true);
+  };
+
+  const canReconnectBotOnNode = (
+    account: { readonly availableOperations: readonly string[]; readonly connectionState: string },
+    node: MeshChannelNode | undefined,
+  ): boolean => {
+    if (account.connectionState === "disabled" || account.connectionState === "stopped") return false;
+    if (!node || node.isSelf) {
+      return allowConnectionReconnect && account.availableOperations.includes("connection.reconnect");
+    }
+    return !snapshotOnly
+      && node.online
+      && node.remoteWritable !== false
+      && account.availableOperations.includes("connection.reconnect");
+  };
+
+  const resolveBotToggleOp = (
+    account: { readonly availableOperations: readonly string[]; readonly connectionState: string },
+    node: MeshChannelNode | undefined,
+  ): "connection.enable" | "connection.disable" | undefined => {
+    const op = connectionToggleOperation(account as Parameters<typeof connectionToggleOperation>[0]);
+    if (!node || node.isSelf) {
+      return allowConnectionControl && account.availableOperations.includes(op) ? op : undefined;
+    }
+    const remoteWritable = !snapshotOnly && node.online && node.remoteWritable !== false;
+    if (!remoteWritable) return undefined;
+    return account.availableOperations.length === 0 || account.availableOperations.includes(op) ? op : undefined;
+  };
+
+  const executeBotLifecycleAction = async (
+    connectionToken: string,
+    operation: "connection.reconnect" | "connection.enable" | "connection.disable",
+    nodeId?: string,
+  ) => {
+    const targetNodeId = resolveTargetNodeId(nodeId);
+    const targetNode = devices.find(device => device.nodeId === targetNodeId);
+    if (targetNode && !targetNode.isSelf) {
+      const result = await runRemoteChannelAction(targetNode.nodeId, connectionToken, operation, props.signal);
+      notifyResult(props, operation, result.ok, result.code);
+      if (result.ok) refreshMesh();
+      return;
+    }
+    try {
+      const result = await manager.execute({
+        ...operationFence(snapshot),
+        operation,
+        target: { kind: "connection", connectionToken },
+      });
+      notifyResult(props, operation, result.status === "applied");
+      if (result.status === "applied") refreshMesh();
+    } catch {
+      notifyResult(props, operation, false);
+    }
   };
 
   const handleCreate = (targetNodeId?: string) => {
@@ -464,6 +541,11 @@ export function ChannelList(props: ChannelPageProps) {
       onBotExpandedChange={handleBotExpandedChange}
       onSelectConversation={handleSelectConversation}
       onOpenBotSettings={handleOpenBotSettings}
+      onReconnectBot={(token, nodeId) => void executeBotLifecycleAction(token, "connection.reconnect", nodeId)}
+      onToggleBotConnection={(token, op, nodeId) => void executeBotLifecycleAction(token, op, nodeId)}
+      canReconnectBot={canReconnectBotOnNode}
+      botToggleOperation={resolveBotToggleOp}
+      onOpenConversationSettings={handleOpenConversationSettings}
       onRetryBotConversations={botKey => refreshBot(botKey, false)}
       onLoadMoreBotConversations={loadMoreBot}
       locale={locale}
@@ -591,6 +673,8 @@ export function ChannelList(props: ChannelPageProps) {
         groupedByDevice={groupedByDevice}
         narrow={narrow}
         listCollapsed={desktopListCollapsed}
+        chatSettingsOpen={chatSettingsOpen}
+        onChatSettingsOpenChange={setChatSettingsOpen}
         onReturnToList={() => setShowingDetail(false)}
         onExpandList={() => setListCollapsed(false)}
         onOpenSettings={() => setPaneMode("settings")}

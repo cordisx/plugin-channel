@@ -173,12 +173,29 @@ function rasterDataUrl(mediaType: string, data: string): string {
   return `data:${mediaType};base64,${data}`;
 }
 
+function TreeCornerPinBadge({ locale }: { readonly locale: string }) {
+  return (
+    <span
+      className="cxc-tree-corner-pin"
+      title={copy(locale, "pin.pinned")}
+      aria-label={copy(locale, "pin.pinned")}
+      data-channel-pinned-icon="true"
+    >
+      <PinIcon className="cxc-tree-corner-pin-icon" />
+    </span>
+  );
+}
+
 export function ConnectionBotVisual({
   account,
   HostBrandIcon,
+  pinned = false,
+  locale = "en",
 }: {
   readonly account: ChannelManagerAccountV4;
   readonly HostBrandIcon: HostBrandIconComponent | undefined;
+  readonly pinned?: boolean;
+  readonly locale?: string;
 }) {
   const [avatarFailed, setAvatarFailed] = useState(false);
   const avatar = account.accountAvatar;
@@ -210,8 +227,9 @@ export function ConnectionBotVisual({
     );
 
   return (
-    <span className="cxc-tree-visual">
+    <span className="cxc-tree-visual" data-pinned={pinned ? "true" : undefined}>
       {glyph}
+      {pinned ? <TreeCornerPinBadge locale={locale} /> : null}
       <span className="cxc-tree-status-dot" data-tone={tone} aria-hidden="true" />
     </span>
   );
@@ -219,8 +237,12 @@ export function ConnectionBotVisual({
 
 export function ConversationTreeVisual({
   conversation,
+  pinned = false,
+  locale = "en",
 }: {
   readonly conversation: Pick<MeshChannelConversationItem, "kind" | "avatar" | "avatarUrl">;
+  readonly pinned?: boolean;
+  readonly locale?: string;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
   const src = conversation.avatar
@@ -229,7 +251,11 @@ export function ConversationTreeVisual({
   const iconName = conversation.kind === "direct" ? "account" : "host:chat";
 
   return (
-    <span className="cxc-tree-visual cxc-tree-conv-visual" data-conversation-kind={conversation.kind}>
+    <span
+      className="cxc-tree-visual cxc-tree-conv-visual"
+      data-conversation-kind={conversation.kind}
+      data-pinned={pinned ? "true" : undefined}
+    >
       {src && !imgFailed
         ? (
           <img
@@ -241,6 +267,7 @@ export function ConversationTreeVisual({
           />
         )
         : <Icon name={iconName} className="cxc-tree-glyph cxc-tree-conv-icon" />}
+      {pinned ? <TreeCornerPinBadge locale={locale} /> : null}
     </span>
   );
 }
@@ -248,13 +275,16 @@ export function ConversationTreeVisual({
 export function DeviceFolderVisual({
   node,
   locale,
+  pinned = false,
 }: {
   readonly node: MeshChannelNode;
   readonly locale: string;
+  readonly pinned?: boolean;
 }) {
   return (
-    <span className="cxc-tree-visual" data-device-visual="true">
+    <span className="cxc-tree-visual" data-device-visual="true" data-pinned={pinned ? "true" : undefined}>
       <Icon name={node.isSelf ? "host:monitor" : "host:cluster"} className="cxc-tree-glyph" />
+      {pinned ? <TreeCornerPinBadge locale={locale} /> : null}
       <span
         className="cxc-tree-status-dot"
         data-online={node.online ? "true" : "false"}
@@ -524,30 +554,13 @@ export function ChannelConversationTreeLeaf({
     .filter((part): part is string => Boolean(part && part.trim() !== ""))
     .join(" · ");
   const relTime = formatRelativeChatTime(conversation.lastActivityAt, locale);
-  const visual = <ConversationTreeVisual conversation={conversation} />;
-  const pinBadge = pinned
-    ? (
-      <span
-        className="cxc-tree-pin-indicator"
-        title={copy(locale, "pin.pinned")}
-        aria-label={copy(locale, "pin.pinned")}
-        data-channel-pinned-icon="true"
-      >
-        <PinIcon className="cxc-tree-pin-icon" />
-      </span>
-    )
-    : null;
-  const trailing = pinBadge || relTime
+  const visual = <ConversationTreeVisual conversation={conversation} pinned={pinned} locale={locale} />;
+  const trailing = relTime
     ? (
       <span className="cxc-tree-conv-rest">
-        {pinBadge}
-        {relTime
-          ? (
-            <time className="cxc-tree-conv-time" dateTime={conversation.lastActivityAt}>
-              {relTime}
-            </time>
-          )
-          : null}
+        <time className="cxc-tree-conv-time" dateTime={conversation.lastActivityAt}>
+          {relTime}
+        </time>
       </span>
     )
     : undefined;
@@ -638,7 +651,6 @@ export function ChannelConversationTreeLeaf({
 
 export function ChannelTreeGroupRow({
   HostNavTree,
-  locale,
   id,
   label,
   title,
@@ -660,7 +672,7 @@ export function ChannelTreeGroupRow({
   children,
 }: {
   readonly HostNavTree: HostNavTreePrimitives | undefined;
-  readonly locale: string;
+  readonly locale?: string;
   readonly id: string;
   readonly label: string;
   readonly title?: string;
@@ -696,34 +708,12 @@ export function ChannelTreeGroupRow({
     }
     : {};
 
-  const pinBadge = pinned
-    ? (
-      <span
-        className="cxc-tree-pin-indicator"
-        title={copy(locale, "pin.pinned")}
-        aria-label={copy(locale, "pin.pinned")}
-        data-channel-pinned-icon="true"
-      >
-        <PinIcon className="cxc-tree-pin-icon" />
-      </span>
-    )
-    : null;
-
-  const renderedLabel: ReactNode = pinBadge
-    ? (
-      <span className="cxc-tree-label-with-pin">
-        <span className="cxc-tree-label-text">{label}</span>
-        {pinBadge}
-      </span>
-    )
-    : label;
-
   if (HostNavTree) {
     const { NavTreeGroup } = HostNavTree;
     return (
       <NavTreeGroup
         id={id}
-        label={renderedLabel}
+        label={label}
         icon={icon}
         expanded={expanded}
         active={active}
@@ -787,7 +777,6 @@ export function ChannelTreeGroupRow({
               <Icon name="host:chevron-right" className="cxc-tree-chevron-icon" />
             </span>
           </span>
-          {pinBadge}
         </button>
         {actions ? <div className="cxc-tree-group-actions">{actions}</div> : null}
       </div>

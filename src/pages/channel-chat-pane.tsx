@@ -14,11 +14,18 @@ import {
   resolveChannelChatTarget,
   sendChannelMessage,
 } from "../channel-chat-api.js";
+import {
+  applyOptimisticReaction,
+  type ChannelChatCapabilities,
+  type ChannelMessageAttachmentInput,
+  reconcileReactionId,
+  toggleChannelMessageReaction,
+} from "../channel-chat-features.js";
 import { copy, type CopyKey } from "../locales.js";
 import type { MeshChannelAccount, MeshChannelNode } from "../mesh-channels.js";
 import type { ChannelPageProps } from "../page-types.js";
 import { connectionDisplayName } from "../workspace-model.js";
-import { ChannelChatSettingsDrawer } from "./channel-chat-settings-drawer.js";
+import { ChannelChatSettingsPage } from "./channel-chat-settings-page.js";
 import { type ChannelChatEmptyStateKind, ChannelChatStream } from "./channel-chat-stream.js";
 
 const CHAT_MESSAGE_REVALIDATE_MS = 7_000;
@@ -38,6 +45,8 @@ export interface ChannelChatPaneProps {
   readonly groupedByDevice: boolean;
   readonly narrow: boolean;
   readonly listCollapsed: boolean;
+  readonly chatSettingsOpen?: boolean | undefined;
+  readonly onChatSettingsOpenChange?: ((open: boolean) => void) | undefined;
   readonly onReturnToList: () => void;
   readonly onExpandList: () => void;
   readonly onOpenSettings: () => void;
@@ -45,6 +54,7 @@ export interface ChannelChatPaneProps {
   readonly onMessageSent?: (() => void) | undefined;
   /** Optional pre-populated state for deterministic SSR / unit tests. */
   readonly initialMessages?: readonly MeshChannelMessageItem[] | undefined;
+  readonly initialCapabilities?: ChannelChatCapabilities | undefined;
   readonly initialBindings?: readonly MeshChannelBindingItem[] | undefined;
 }
 
@@ -63,12 +73,15 @@ export function ChannelChatPane({
   groupedByDevice,
   narrow,
   listCollapsed,
+  chatSettingsOpen: controlledChatSettingsOpen,
+  onChatSettingsOpenChange,
   onReturnToList,
   onExpandList,
   onOpenSettings,
   onRetryConversations,
   onMessageSent,
   initialMessages,
+  initialCapabilities,
   initialBindings,
 }: ChannelChatPaneProps) {
   const { locale, manager } = pageProps;
@@ -98,6 +111,7 @@ export function ChannelChatPane({
   const connectionKey = `${node.nodeId}::${account.connectionToken}::${chatTargetKey}`;
 
   const [messages, setMessages] = useState<readonly MeshChannelMessageItem[]>(() => initialMessages ?? []);
+  const [capabilities, setCapabilities] = useState<ChannelChatCapabilities | undefined>(() => initialCapabilities);
   const [messagesCursor, setMessagesCursor] = useState<string | undefined>(undefined);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -105,12 +119,18 @@ export function ChannelChatPane({
   const [bindings, setBindings] = useState<readonly MeshChannelBindingItem[]>(() => initialBindings ?? []);
   const [sending, setSending] = useState(false);
   const [sendUnsupported, setSendUnsupported] = useState(false);
-  const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
+  const [uncontrolledChatSettingsOpen, setUncontrolledChatSettingsOpen] = useState(false);
+  const chatSettingsOpen = controlledChatSettingsOpen ?? uncontrolledChatSettingsOpen;
+  const setChatSettingsOpen = useCallback((next: boolean) => {
+    if (controlledChatSettingsOpen === undefined) setUncontrolledChatSettingsOpen(next);
+    onChatSettingsOpenChange?.(next);
+  }, [controlledChatSettingsOpen, onChatSettingsOpenChange]);
 
   const msgRequestRef = useRef<AbortController | undefined>(undefined);
   const bindRequestRef = useRef<AbortController | undefined>(undefined);
   const msgInFlightRef = useRef(false);
   const optimisticSeqRef = useRef(0);
+  const optimisticAttachmentsRef = useRef(new Map<string, readonly ChannelMessageAttachmentInput[]>());
   const initialConversationIdRef = useRef(conversation?.conversationId);
 
   const canQueryNode = node.isSelf || node.online;
@@ -149,6 +169,7 @@ export function ChannelChatPane({
         if (controller.signal.aborted) return;
         if (!page.unsupported) {
           setMessages(current => mergeChatMessages(current, page.items, isEarlier ? "prepend" : "replace"));
+          if (page.capabilities !== undefined) setCapabilities(page.capabilities);
           setMessagesCursor(page.nextCursor);
           setMessagesFailed(false);
           return;
@@ -167,11 +188,13 @@ export function ChannelChatPane({
         if (controller.signal.aborted) return;
         const mapped = page.entries.map(mapLocalActivityMessage);
         setMessages(current => mergeChatMessages(current, mapped, isEarlier ? "prepend" : "replace"));
+        setCapabilities(undefined);
         setMessagesCursor(page.nextCursor);
         setMessagesFailed(false);
         return;
       }
       setMessages([]);
+      setCapabilities(undefined);
       setMessagesCursor(undefined);
     } catch {
       if (!controller.signal.aborted && !options.silent) setMessagesFailed(true);
@@ -226,16 +249,17 @@ export function ChannelChatPane({
 
   useEffect(() => {
     setSendUnsupported(false);
-    setChatSettingsOpen(false);
-  }, [connectionKey]);
+    if (controlledChatSettingsOpen === undefined) setUncontrolledChatSettingsOpen(false);
+  }, [connectionKey, controlledChatSettingsOpen]);
 
   useEffect(() => {
     if (!conversation) {
-      setChatSettingsOpen(false);
+      if (controlledChatSettingsOpen === undefined) setUncontrolledChatSettingsOpen(false);
       msgRequestRef.current?.abort();
       bindRequestRef.current?.abort();
       msgInFlightRef.current = false;
       setMessages([]);
+      setCapabilities(undefined);
       setMessagesCursor(undefined);
       setMessagesFailed(false);
       setBindings([]);
@@ -245,6 +269,7 @@ export function ChannelChatPane({
       return;
     }
     setMessages([]);
+    setCapabilities(undefined);
     setMessagesCursor(undefined);
     setMessagesFailed(false);
     setBindings([]);
@@ -256,10 +281,21 @@ export function ChannelChatPane({
       msgRequestRef.current?.abort();
       bindRequestRef.current?.abort();
     };
-  }, [conversation?.conversationId, connectionKey, canQueryMessages, loadMessages, loadBindings, initialMessages]);
+  }, [
+    conversation?.conversationId,
+    connectionKey,
+    canQueryMessages,
+    loadMessages,
+    loadBindings,
+    initialMessages,
+    controlledChatSettingsOpen,
+  ]);
 
   useAutoRevalidate(
-    Boolean(conversation && canQueryMessages && !conversationsUnsupported && initialMessages === undefined),
+    Boolean(
+      conversation && !chatSettingsOpen && canQueryMessages && !conversationsUnsupported
+        && initialMessages === undefined,
+    ),
     () => {
       if (conversation) void loadMessages(conversation, { silent: true });
     },
@@ -269,17 +305,29 @@ export function ChannelChatPane({
   const performSend = useCallback(async (
     text: string,
     replyToMessageId?: string,
+    attachments?: readonly ChannelMessageAttachmentInput[],
     replaceOptimisticId?: string,
   ): Promise<boolean> => {
     if (!conversation || chatTarget.mode !== "http") return false;
     const optimisticId = replaceOptimisticId ?? `optimistic-${++optimisticSeqRef.current}-${Date.now()}`;
     const nowIso = new Date().toISOString();
+    const attachmentSummary = attachments && attachments.length > 0
+      ? attachments
+        .map(att => `${copy(locale, att.kind === "image" ? "tool.content.image" : "tool.content.file")} ${att.name}`)
+        .join(" ")
+      : "";
+    const optimisticText = text || attachmentSummary;
+
+    if (attachments && attachments.length > 0) {
+      optimisticAttachmentsRef.current.set(optimisticId, attachments);
+    }
+
     const optimisticMessage: MeshChannelMessageItem = {
       messageId: optimisticId,
       direction: "outbound",
       isBot: true,
       senderName: botDisplayName,
-      text,
+      text: optimisticText,
       occurredAt: nowIso,
       state: "sending",
       optimistic: true,
@@ -298,18 +346,20 @@ export function ChannelChatPane({
         conversation.conversationId,
         {
           kind: conversation.kind,
-          text,
+          ...(text ? { text } : {}),
           ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
         },
       );
       if (result.ok) {
+        optimisticAttachmentsRef.current.delete(optimisticId);
         const confirmedReplyTo = result.replyToMessageId ?? replyToMessageId;
         const confirmed: MeshChannelMessageItem = {
-          messageId: result.messageId ?? optimisticId,
+          messageId: result.messageId ?? result.sentAttachments?.[0]?.messageId ?? optimisticId,
           direction: "outbound",
           isBot: true,
           senderName: botDisplayName,
-          text: result.text ?? text,
+          text: result.text ?? optimisticText,
           occurredAt: result.occurredAt ?? nowIso,
           state: result.state ?? "sent",
           ...(confirmedReplyTo === undefined ? {} : { replyToMessageId: confirmedReplyTo }),
@@ -345,6 +395,73 @@ export function ChannelChatPane({
     loadMessages,
     onMessageSent,
   ]);
+
+  const handleToggleReaction = useCallback((
+    targetMessage: MeshChannelMessageItem,
+    emojiType: string,
+    existingSelfReactionId?: string,
+  ) => {
+    if (!conversation || chatTarget.mode !== "http" || targetMessage.optimistic) return;
+    const isRemove = Boolean(existingSelfReactionId);
+    const previousReactions = targetMessage.reactions;
+    const action: "add" | "remove" = isRemove ? "remove" : "add";
+
+    setMessages(current =>
+      current.map(item => {
+        if (item.messageId !== targetMessage.messageId) return item;
+        const nextReactions = applyOptimisticReaction(item.reactions, action, emojiType, existingSelfReactionId);
+        return { ...item, reactions: nextReactions };
+      })
+    );
+
+    void toggleChannelMessageReaction(
+      chatTarget.nodeId,
+      chatTarget.connectionToken,
+      conversation.conversationId,
+      targetMessage.messageId,
+      isRemove
+        ? { action: "remove", reactionId: existingSelfReactionId!, kind: conversation.kind }
+        : { action: "add", emojiType, kind: conversation.kind },
+    ).then(result => {
+      if (result.ok) {
+        if (action === "add" && result.reactionId) {
+          setMessages(current =>
+            current.map(item =>
+              item.messageId === targetMessage.messageId
+                ? { ...item, reactions: reconcileReactionId(item.reactions, emojiType, result.reactionId) }
+                : item
+            )
+          );
+        }
+        return;
+      }
+      setMessages(current =>
+        current.map(item =>
+          item.messageId === targetMessage.messageId
+            ? {
+              ...item,
+              ...(previousReactions === undefined ? { reactions: [] } : { reactions: previousReactions }),
+            }
+            : item
+        )
+      );
+      pageProps.notifications.show({
+        kind: "channel.reaction.failed",
+        type: "error",
+        message: result.unsupported
+          ? copy(locale, "chat.reaction.unsupported")
+          : result.error || copy(locale, "chat.reaction.failed"),
+      });
+    });
+  }, [conversation, chatTarget, locale, pageProps.notifications]);
+
+  const handleAttachmentError = useCallback((message: string) => {
+    pageProps.notifications.show({
+      kind: "channel.attachment.rejected",
+      type: "error",
+      message,
+    });
+  }, [pageProps.notifications]);
 
   const handleOpenSession = useCallback((deepLinkUrl: string | undefined, bindingToken: string | undefined) => {
     const hasFragment = Boolean(deepLinkUrl && deepLinkUrl.includes("#"));
@@ -441,6 +558,8 @@ export function ChannelChatPane({
     ? "select"
     : "empty";
 
+  const showingChatSettings = Boolean(conversation && chatSettingsOpen);
+
   return (
     <main
       className="cxc-detail-main cxc-chat-workspace"
@@ -448,58 +567,11 @@ export function ChannelChatPane({
       data-channel-detail-pane={account.connectionToken}
       data-channel-detail-node={node.nodeId}
       data-channel-detail-remote={node.isSelf ? undefined : "true"}
-      data-channel-pane-mode="chat"
+      data-channel-pane-mode={showingChatSettings ? "chat-settings" : "chat"}
     >
-      <ChannelChatStream
-        locale={locale}
-        node={node}
-        groupedByDevice={groupedByDevice}
-        account={account}
-        botDisplayName={botDisplayName}
-        selfNodeId={selfNodeId}
-        conversation={conversation}
-        emptyStateKind={emptyStateKind}
-        messages={messages}
-        bindings={bindings}
-        loading={messagesLoading}
-        loadingEarlier={loadingEarlier}
-        failed={messagesFailed}
-        hasMoreEarlier={messagesCursor !== undefined}
-        sendEnabled={sendEnabled}
-        sendDisabledReason={sendDisabledReason}
-        sending={sending}
-        narrow={narrow}
-        listCollapsed={listCollapsed}
-        chatSettingsOpen={chatSettingsOpen}
-        onReturnToList={onReturnToList}
-        onExpandList={onExpandList}
-        onOpenSettings={onOpenSettings}
-        onOpenChatSettings={conversation ? () => setChatSettingsOpen(current => !current) : undefined}
-        onRetryConversations={onRetryConversations}
-        onRetryLoad={() => {
-          if (conversation) void loadMessages(conversation);
-        }}
-        onLoadEarlier={() => {
-          if (conversation && messagesCursor) {
-            void loadMessages(conversation, { cursor: messagesCursor });
-          }
-        }}
-        onSendMessage={(text, replyToMessageId) => performSend(text, replyToMessageId)}
-        onRetrySend={message => {
-          void performSend(message.text, message.replyToMessageId, message.messageId);
-        }}
-        onDismissFailed={messageId => {
-          setMessages(current => current.filter(item => item.messageId !== messageId));
-        }}
-        onOpenSession={handleOpenSession}
-        onOpenNewTab={handleOpenNewTab}
-        onCopyLink={handleCopyLink}
-        onCopyMessage={handleCopyMessage}
-      />
-      {conversation && chatSettingsOpen
+      {showingChatSettings && conversation
         ? (
-          <ChannelChatSettingsDrawer
-            open={chatSettingsOpen}
+          <ChannelChatSettingsPage
             locale={locale}
             node={node}
             selfNodeId={selfNodeId}
@@ -508,7 +580,11 @@ export function ChannelChatPane({
               : (account.meshConnectionToken ?? account.connectionToken)}
             conversation={conversation}
             canQueryHttp={chatTarget.mode === "http"}
-            onClose={() => setChatSettingsOpen(false)}
+            narrow={narrow}
+            listCollapsed={listCollapsed}
+            onReturnToList={onReturnToList}
+            onExpandList={onExpandList}
+            onBack={() => setChatSettingsOpen(false)}
             onOpenBotSettings={() => {
               setChatSettingsOpen(false);
               onOpenSettings();
@@ -520,7 +596,59 @@ export function ChannelChatPane({
             onNotify={handleSettingsNotify}
           />
         )
-        : null}
+        : (
+          <ChannelChatStream
+            locale={locale}
+            node={node}
+            groupedByDevice={groupedByDevice}
+            account={account}
+            botDisplayName={botDisplayName}
+            selfNodeId={selfNodeId}
+            conversation={conversation}
+            emptyStateKind={emptyStateKind}
+            messages={messages}
+            capabilities={capabilities}
+            bindings={bindings}
+            loading={messagesLoading}
+            loadingEarlier={loadingEarlier}
+            failed={messagesFailed}
+            hasMoreEarlier={messagesCursor !== undefined}
+            sendEnabled={sendEnabled}
+            sendDisabledReason={sendDisabledReason}
+            sending={sending}
+            narrow={narrow}
+            listCollapsed={listCollapsed}
+            chatSettingsOpen={chatSettingsOpen}
+            onReturnToList={onReturnToList}
+            onExpandList={onExpandList}
+            onOpenSettings={onOpenSettings}
+            onOpenChatSettings={conversation ? () => setChatSettingsOpen(true) : undefined}
+            onRetryConversations={onRetryConversations}
+            onRetryLoad={() => {
+              if (conversation) void loadMessages(conversation);
+            }}
+            onLoadEarlier={() => {
+              if (conversation && messagesCursor) {
+                void loadMessages(conversation, { cursor: messagesCursor });
+              }
+            }}
+            onSendMessage={(text, replyToMessageId, attachments) => performSend(text, replyToMessageId, attachments)}
+            onToggleReaction={handleToggleReaction}
+            onAttachmentError={handleAttachmentError}
+            onRetrySend={message => {
+              const savedAtts = optimisticAttachmentsRef.current.get(message.messageId);
+              void performSend(message.text, message.replyToMessageId, savedAtts, message.messageId);
+            }}
+            onDismissFailed={messageId => {
+              optimisticAttachmentsRef.current.delete(messageId);
+              setMessages(current => current.filter(item => item.messageId !== messageId));
+            }}
+            onOpenSession={handleOpenSession}
+            onOpenNewTab={handleOpenNewTab}
+            onCopyLink={handleCopyLink}
+            onCopyMessage={handleCopyMessage}
+          />
+        )}
     </main>
   );
 }
