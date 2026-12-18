@@ -405,11 +405,12 @@ test("parseMeshChannelsOverview preserves valid remote accountAvatar and strips 
       onReturnToList() {},
       onExpandList() {},
       onMutated() {},
-      onBackToChat() {},
     }),
   );
   assert.match(detailHtml, /data-has-avatar="true"/);
-  assert.match(detailHtml, /aria-label="返回聊天"[^>]*data-channel-back-to-chat="true"/);
+  assert.doesNotMatch(detailHtml, /data-channel-back-to-chat="true"/);
+  assert.doesNotMatch(detailHtml, /aria-label="返回聊天"/);
+  assert.doesNotMatch(detailHtml, /data-icon="host:back"/);
 });
 
 test("device grouping activates only when >= 2 devices exist and disambiguates identical tokens across nodes", () => {

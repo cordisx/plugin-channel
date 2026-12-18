@@ -81,6 +81,19 @@ function createStubUiRuntime(includeModernPrimitives) {
         icon,
         label,
       );
+    ui.Popover = ({ open, trigger, content, className, role, "aria-label": ariaLabel }) =>
+      createElement(
+        "span",
+        { "data-host-popover-anchor": "true" },
+        trigger,
+        open
+          ? createElement(
+            "div",
+            { "data-host-popover-panel": "true", className, role, "aria-label": ariaLabel },
+            content,
+          )
+          : null,
+      );
   }
   return {
     React,
@@ -235,6 +248,7 @@ test("the built browser graph uses Host WorkspaceColumns and NavTree without dup
     assert.match(multiBotHtml, /data-host-nav-tree-group="conn-feishu-1"/);
     assert.match(multiBotHtml, /data-host-brand-icon="true"/);
     assert.match(multiBotHtml, /data-channel-bot-settings="conn-feishu-1"/);
+    assert.match(multiBotHtml, /data-host-popover-anchor="true"[^>]*><button[^>]*data-bot-more="conn-feishu-1"/);
 
     globalThis.__cordisxSharedReactRuntime = createStubUiRuntime(false);
     const fallbackMod = await import(`${moduleUrl.href}?without-workspace-columns`);

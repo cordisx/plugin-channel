@@ -43,7 +43,6 @@ import { configurationLabel, logEventLabel, searchText, stateTone } from "../pre
 import { type ChannelDetailTab, connectionDisplayName, connectionToggleOperation } from "../workspace-model.js";
 import {
   DetailAccountAvatar,
-  DetailBackToChatButton,
   DetailDeviceIndicator,
   DetailHeaderActions,
   DetailLeadingNavButton,
@@ -96,7 +95,6 @@ export interface RemoteChannelDetailPaneProps {
   readonly onReturnToList: () => void;
   readonly onExpandList: () => void;
   readonly onMutated: () => void;
-  readonly onBackToChat?: (() => void) | undefined;
 }
 
 export function RemoteChannelDetailPane({
@@ -110,7 +108,6 @@ export function RemoteChannelDetailPane({
   onReturnToList,
   onExpandList,
   onMutated,
-  onBackToChat,
 }: RemoteChannelDetailPaneProps) {
   const { locale, snapshotOnly = false } = pageProps;
   const panelId = useId();
@@ -220,14 +217,6 @@ export function RemoteChannelDetailPane({
       <header className="cxc-detail-header">
         <div className="cxc-detail-header-leading">
           {leadingNav}
-          {onBackToChat
-            ? (
-              <>
-                <DetailBackToChatButton locale={locale} onBackToChat={onBackToChat} />
-                <span className="cxc-detail-header-divider" aria-hidden="true" />
-              </>
-            )
-            : null}
           <DetailAccountAvatar account={account} locale={locale} />
           <div className="cxc-detail-header-identity">
             <h2 className="cxc-detail-title">{title}</h2>

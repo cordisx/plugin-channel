@@ -26,7 +26,6 @@ import {
   sortByPinOrder,
   writeCollapsedDevices,
 } from "../workspace-model.js";
-import { ChannelTreeContextMenu, type ChannelTreeContextMenuState } from "./channel-device-visibility.js";
 import { ChannelSidebarActiveFilters, ChannelSidebarSearchPanel } from "./channel-sidebar-filter.js";
 import {
   ChannelConversationTreeLeaf,
@@ -36,6 +35,12 @@ import {
   ToolbarIconAction,
   TreeRowActionButton,
 } from "./channel-sidebar-tree.js";
+import {
+  ChannelTreeContextMenu,
+  type ChannelTreeContextMenuState,
+  type ChannelTreeMenuHandlers,
+  ChannelTreeMoreButton,
+} from "./channel-tree-menu.js";
 
 export interface ChannelSidebarProps {
   readonly accounts: readonly ChannelManagerAccountV4[];
@@ -97,6 +102,10 @@ interface FlatConversationEntry {
   readonly connectionToken: string;
   readonly conversationId: string;
 }
+
+type ActiveTreeMenu =
+  | { readonly source: "trigger"; readonly key: string }
+  | { readonly source: "context"; readonly menu: ChannelTreeContextMenuState };
 
 export function ChannelSidebar({
   accounts,
@@ -163,9 +172,39 @@ export function ChannelSidebar({
     readCollapsedDevices()
   );
   const [uncontrolledExpandedBots, setUncontrolledExpandedBots] = useState<Readonly<Record<string, boolean>>>({});
-  const [treeContextMenu, setTreeContextMenu] = useState<ChannelTreeContextMenuState | undefined>(undefined);
+  const [activeTreeMenu, setActiveTreeMenu] = useState<ActiveTreeMenu | undefined>(undefined);
+  const sidebarRef = useRef<HTMLElement>(null);
   const searchPanelRef = useRef<HTMLDivElement>(null);
   const leafRefs = useRef(new Map<string, HTMLButtonElement>());
+
+  const treeMenuHandlers: ChannelTreeMenuHandlers = {
+    onTogglePinDevice,
+    onTogglePinBot,
+    onTogglePinConversation,
+    onHideDevice,
+    onCreateOnDevice: onCreate,
+    onOpenBotSettings,
+  };
+
+  const isTriggerMenuOpen = (key: string): boolean =>
+    activeTreeMenu?.source === "trigger" && activeTreeMenu.key === key;
+
+  const setTriggerMenuOpen = (key: string, nextOpen: boolean) => {
+    setActiveTreeMenu(current => {
+      if (nextOpen) return { source: "trigger", key };
+      if (current?.source === "trigger" && current.key === key) return undefined;
+      return current;
+    });
+  };
+
+  const openContextMenu = (menu: ChannelTreeContextMenuState) => {
+    const sidebarRect = sidebarRef.current?.getBoundingClientRect?.();
+    const anchorX = sidebarRect ? menu.x - sidebarRect.left : menu.x;
+    const anchorY = sidebarRect ? menu.y - sidebarRect.top : menu.y;
+    setActiveTreeMenu({ source: "context", menu: { ...menu, anchorX, anchorY } });
+  };
+
+  const contextMenu = activeTreeMenu?.source === "context" ? activeTreeMenu.menu : undefined;
 
   const trimmedQuery = query.trim();
   const hasTextFilter = trimmedQuery !== "";
@@ -420,21 +459,34 @@ export function ChannelSidebar({
             account,
             conversation.conversationId,
           ) >= 0;
-          const isConvMenuOpen = treeContextMenu?.kind === "conversation"
-            && treeContextMenu.conversationId === conversation.conversationId
-            && treeContextMenu.connectionToken === account.connectionToken
-            && (treeContextMenu.nodeId ?? effectiveNodeId) === effectiveNodeId;
-          const openConvMenuAt = (x: number, y: number) => {
-            setTreeContextMenu({
-              kind: "conversation",
-              x,
-              y,
-              nodeId,
-              connectionToken: account.connectionToken,
-              conversationId: conversation.conversationId,
-              pinned: isConvPinned,
-            });
-          };
+          const convMenuKey = `conv:${effectiveNodeId}:${account.connectionToken}:${conversation.conversationId}`;
+          const isConvPopoverOpen = isTriggerMenuOpen(convMenuKey);
+          const isConvContextOpen = contextMenu?.kind === "conversation"
+            && contextMenu.conversationId === conversation.conversationId
+            && contextMenu.connectionToken === account.connectionToken
+            && (contextMenu.nodeId ?? effectiveNodeId) === effectiveNodeId;
+          const isConvMenuOpen = isConvPopoverOpen || isConvContextOpen;
+          const convMoreAction = onTogglePinConversation
+            ? (
+              <ChannelTreeMoreButton
+                open={isConvPopoverOpen}
+                expanded={isConvMenuOpen}
+                onOpenChange={nextOpen => setTriggerMenuOpen(convMenuKey, nextOpen)}
+                itemLabel={conversation.title}
+                spec={{
+                  kind: "conversation",
+                  nodeId,
+                  connectionToken: account.connectionToken,
+                  conversationId: conversation.conversationId,
+                  pinned: isConvPinned,
+                }}
+                locale={locale}
+                handlers={treeMenuHandlers}
+                dataConversationMore={conversation.conversationId}
+                dataNodeId={nodeId}
+              />
+            )
+            : undefined;
           return (
             <ChannelConversationTreeLeaf
               key={leafKey}
@@ -458,21 +510,20 @@ export function ChannelSidebar({
                 }
               }}
               onKeyDown={event => handleLeafKeyDown(event, leafKey)}
-              onOpenMore={onTogglePinConversation
-                ? event => {
-                  event.stopPropagation();
-                  if (isConvMenuOpen) {
-                    setTreeContextMenu(undefined);
-                    return;
-                  }
-                  const rect = event.currentTarget.getBoundingClientRect?.();
-                  openConvMenuAt(rect ? rect.left : 120, rect ? rect.bottom + 4 : 120);
-                }
-                : undefined}
+              moreAction={convMoreAction}
               onContextMenu={onTogglePinConversation
                 ? event => {
                   event.preventDefault();
-                  openConvMenuAt(event.clientX, event.clientY);
+                  event.stopPropagation();
+                  openContextMenu({
+                    kind: "conversation",
+                    x: event.clientX,
+                    y: event.clientY,
+                    nodeId,
+                    connectionToken: account.connectionToken,
+                    conversationId: conversation.conversationId,
+                    pinned: isConvPinned,
+                  });
                 }
                 : undefined}
             />
@@ -506,22 +557,15 @@ export function ChannelSidebar({
     const expanded = isBotExpanded(botNode, nodeId);
     const selected = isBotSelected(account, nodeId);
     const isBotPinned = findBotPinIndex(pinnedItems, effectiveNodeId, account) >= 0;
-    const isBotMenuOpen = treeContextMenu?.kind === "bot"
-      && treeContextMenu.connectionToken === account.connectionToken
-      && (treeContextMenu.nodeId ?? effectiveNodeId) === effectiveNodeId;
+    const botMenuKey = `bot:${effectiveNodeId}:${account.connectionToken}`;
+    const isBotPopoverOpen = isTriggerMenuOpen(botMenuKey);
+    const isBotContextOpen = contextMenu?.kind === "bot"
+      && contextMenu.connectionToken === account.connectionToken
+      && (contextMenu.nodeId ?? effectiveNodeId) === effectiveNodeId;
+    const isBotMenuOpen = isBotPopoverOpen || isBotContextOpen;
     const title = connectionDisplayName(account, locale);
     const tooltip = `${title} · ${connectionSummaryText(account, locale)}`;
     const settingsLabel = copy(locale, "chat.open-settings");
-    const openBotMenuAt = (x: number, y: number) => {
-      setTreeContextMenu({
-        kind: "bot",
-        x,
-        y,
-        nodeId,
-        connectionToken: account.connectionToken,
-        pinned: isBotPinned,
-      });
-    };
     const settingsBtn = onOpenBotSettings
       ? (
         <TreeRowActionButton
@@ -540,23 +584,21 @@ export function ChannelSidebar({
       : undefined;
     const moreBotBtn = onTogglePinBot
       ? (
-        <TreeRowActionButton
-          icon={<Icon name="host:more" className="cxc-tree-action-icon" />}
-          label={`${copy(locale, "tree.group-actions")}: ${title}`}
-          title={copy(locale, "tree.group-actions")}
-          ariaHaspopup="menu"
-          ariaExpanded={isBotMenuOpen}
-          dataBotMore={account.connectionToken}
-          {...(nodeId === undefined ? {} : { dataNodeId: nodeId })}
-          onClick={event => {
-            event.stopPropagation();
-            if (isBotMenuOpen) {
-              setTreeContextMenu(undefined);
-              return;
-            }
-            const rect = event.currentTarget.getBoundingClientRect?.();
-            openBotMenuAt(rect ? rect.left : 120, rect ? rect.bottom + 4 : 120);
+        <ChannelTreeMoreButton
+          open={isBotPopoverOpen}
+          expanded={isBotMenuOpen}
+          onOpenChange={nextOpen => setTriggerMenuOpen(botMenuKey, nextOpen)}
+          itemLabel={title}
+          spec={{
+            kind: "bot",
+            nodeId,
+            connectionToken: account.connectionToken,
+            pinned: isBotPinned,
           }}
+          locale={locale}
+          handlers={treeMenuHandlers}
+          dataBotMore={account.connectionToken}
+          dataNodeId={nodeId}
         />
       )
       : undefined;
@@ -575,9 +617,17 @@ export function ChannelSidebar({
       )
       : undefined;
     const handleBotContextMenu = onTogglePinBot
-      ? (event: { preventDefault: () => void; clientX: number; clientY: number }) => {
+      ? (event: { preventDefault: () => void; stopPropagation: () => void; clientX: number; clientY: number }) => {
         event.preventDefault();
-        openBotMenuAt(event.clientX, event.clientY);
+        event.stopPropagation();
+        openContextMenu({
+          kind: "bot",
+          x: event.clientX,
+          y: event.clientY,
+          nodeId,
+          connectionToken: account.connectionToken,
+          pinned: isBotPinned,
+        });
       }
       : undefined;
 
@@ -628,7 +678,10 @@ export function ChannelSidebar({
       : copy(locale, node.online ? "create.unavailable" : "device.offline");
     const groupHasSelected = bots.some(bot => isBotSelected(bot.account, node.nodeId));
     const isDevicePinned = pinnedItems.devices.includes(node.nodeId);
-    const isMenuOpen = treeContextMenu?.kind === "device" && treeContextMenu.nodeId === node.nodeId;
+    const deviceMenuKey = `device:${node.nodeId}`;
+    const isDevicePopoverOpen = isTriggerMenuOpen(deviceMenuKey);
+    const isDeviceContextOpen = contextMenu?.kind === "device" && contextMenu.nodeId === node.nodeId;
+    const isMenuOpen = isDevicePopoverOpen || isDeviceContextOpen;
     const hasDeviceMenu = onHideDevice !== undefined || onTogglePinDevice !== undefined;
     const addAction = onCreate
       ? (
@@ -647,29 +700,20 @@ export function ChannelSidebar({
       : undefined;
     const moreAction = hasDeviceMenu
       ? (
-        <TreeRowActionButton
-          icon={<Icon name="host:more" className="cxc-tree-action-icon" />}
-          label={`${copy(locale, "tree.group-actions")}: ${deviceLabel}`}
-          title={copy(locale, "tree.group-actions")}
-          ariaHaspopup="menu"
-          ariaExpanded={isMenuOpen}
-          dataDeviceMore={node.nodeId}
-          onClick={event => {
-            event.stopPropagation();
-            if (isMenuOpen) {
-              setTreeContextMenu(undefined);
-              return;
-            }
-            const rect = event.currentTarget.getBoundingClientRect?.();
-            setTreeContextMenu({
-              kind: "device",
-              x: rect ? rect.left : 120,
-              y: rect ? rect.bottom + 4 : 120,
-              nodeId: node.nodeId,
-              canAdd: allowAdd && onCreate !== undefined,
-              pinned: isDevicePinned,
-            });
+        <ChannelTreeMoreButton
+          open={isDevicePopoverOpen}
+          expanded={isMenuOpen}
+          onOpenChange={nextOpen => setTriggerMenuOpen(deviceMenuKey, nextOpen)}
+          itemLabel={deviceLabel}
+          spec={{
+            kind: "device",
+            nodeId: node.nodeId,
+            canAdd: allowAdd && onCreate !== undefined,
+            pinned: isDevicePinned,
           }}
+          locale={locale}
+          handlers={treeMenuHandlers}
+          dataDeviceMore={node.nodeId}
         />
       )
       : undefined;
@@ -688,9 +732,10 @@ export function ChannelSidebar({
       )
       : undefined;
     const handleDeviceContextMenu = hasDeviceMenu
-      ? (event: { preventDefault: () => void; clientX: number; clientY: number }) => {
+      ? (event: { preventDefault: () => void; stopPropagation: () => void; clientX: number; clientY: number }) => {
         event.preventDefault();
-        setTreeContextMenu({
+        event.stopPropagation();
+        openContextMenu({
           kind: "device",
           x: event.clientX,
           y: event.clientY,
@@ -751,6 +796,7 @@ export function ChannelSidebar({
 
   return (
     <aside
+      ref={sidebarRef}
       className="cxc-sidebar"
       aria-label={copy(locale, "accounts")}
       data-channel-sidebar="true"
@@ -905,15 +951,10 @@ export function ChannelSidebar({
       </div>
 
       <ChannelTreeContextMenu
-        menu={treeContextMenu}
+        menu={contextMenu}
         locale={locale}
-        onClose={() => setTreeContextMenu(undefined)}
-        onTogglePinDevice={onTogglePinDevice}
-        onTogglePinBot={onTogglePinBot}
-        onTogglePinConversation={onTogglePinConversation}
-        onHideDevice={onHideDevice}
-        onCreateOnDevice={onCreate}
-        onOpenBotSettings={onOpenBotSettings}
+        onClose={() => setActiveTreeMenu(current => (current?.source === "context" ? undefined : current))}
+        {...treeMenuHandlers}
       />
     </aside>
   );

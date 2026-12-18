@@ -258,6 +258,7 @@ export function ChannelConversationTreeLeaf({
   onRef,
   onSelect,
   onKeyDown,
+  moreAction,
   onOpenMore,
   onContextMenu,
 }: {
@@ -272,11 +273,12 @@ export function ChannelConversationTreeLeaf({
   readonly onRef: (node: HTMLButtonElement | null) => void;
   readonly onSelect: () => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly moreAction?: ReactNode;
   readonly onOpenMore?:
     | ((event: { stopPropagation: () => void; currentTarget: HTMLButtonElement }) => void)
     | undefined;
   readonly onContextMenu?:
-    | ((event: { preventDefault: () => void; clientX: number; clientY: number }) => void)
+    | ((event: { preventDefault: () => void; stopPropagation: () => void; clientX: number; clientY: number }) => void)
     | undefined;
 }) {
   const kindLabel = copy(locale, `conversation.kind.${conversation.kind}`);
@@ -357,18 +359,19 @@ export function ChannelConversationTreeLeaf({
       </button>
     );
 
-  if (!onOpenMore && !onContextMenu) return leafControl;
+  const hasMoreAction = moreAction !== undefined || onOpenMore !== undefined;
+  if (!hasMoreAction && !onContextMenu) return leafControl;
 
   return (
     <div
       className="cxc-tree-conv-row"
       data-pinned={pinned ? "true" : undefined}
       data-menu-open={menuOpen ? "true" : undefined}
-      data-has-actions={onOpenMore ? "true" : undefined}
+      data-has-actions={hasMoreAction ? "true" : undefined}
       onContextMenu={onContextMenu}
     >
       {leafControl}
-      {onOpenMore
+      {hasMoreAction
         ? (
           <div
             className="cxc-tree-conv-actions"
@@ -376,16 +379,18 @@ export function ChannelConversationTreeLeaf({
             aria-label={copy(locale, "tree.group-actions")}
             data-open={menuOpen ? "true" : undefined}
           >
-            <TreeRowActionButton
-              icon={<Icon name="host:more" className="cxc-tree-action-icon" />}
-              label={`${copy(locale, "tree.group-actions")}: ${conversation.title}`}
-              title={copy(locale, "tree.group-actions")}
-              ariaHaspopup="menu"
-              ariaExpanded={menuOpen}
-              dataConversationMore={conversation.conversationId}
-              {...(nodeId === undefined ? {} : { dataNodeId: nodeId })}
-              onClick={onOpenMore}
-            />
+            {moreAction ?? (
+              <TreeRowActionButton
+                icon={<Icon name="host:more" className="cxc-tree-action-icon" />}
+                label={`${copy(locale, "tree.group-actions")}: ${conversation.title}`}
+                title={copy(locale, "tree.group-actions")}
+                ariaHaspopup="menu"
+                ariaExpanded={menuOpen}
+                dataConversationMore={conversation.conversationId}
+                {...(nodeId === undefined ? {} : { dataNodeId: nodeId })}
+                onClick={onOpenMore!}
+              />
+            )}
           </div>
         )
         : null}
@@ -434,7 +439,7 @@ export function ChannelTreeGroupRow({
   readonly toggleDataAttributes?: Readonly<Record<string, string | undefined>>;
   readonly onExpandedChange: (next: boolean) => void;
   readonly onContextMenu?:
-    | ((event: { preventDefault: () => void; clientX: number; clientY: number }) => void)
+    | ((event: { preventDefault: () => void; stopPropagation: () => void; clientX: number; clientY: number }) => void)
     | undefined;
   readonly children: ReactNode;
 }) {

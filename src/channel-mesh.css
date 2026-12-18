@@ -236,6 +236,29 @@
   flex-shrink: 0;
 }
 
+.cxc-tree-menu-anchor {
+  display: inline-flex;
+  align-items: center;
+}
+
+.cxc-tree-menu-popover {
+  min-width: 176px;
+  padding: 4px;
+}
+
+.cxc-tree-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cxc-context-menu-anchor {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
 .cxc-group-action-btn {
   display: inline-grid;
   place-items: center;
