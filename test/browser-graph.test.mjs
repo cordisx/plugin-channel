@@ -60,10 +60,15 @@ function createStubUiRuntime(includeModernPrimitives) {
         "data-size": size,
       });
     ui.NavTree = ({ children, ...rest }) => createElement("div", { "data-host-nav-tree": "true", ...rest }, children);
-    ui.NavTreeGroup = ({ id, label, icon, expanded, actions, children, ...rest }) =>
+    ui.NavTreeGroup = ({ id, label, icon, expanded, active, actions, children, ...rest }) =>
       createElement(
         "div",
-        { "data-host-nav-tree-group": id, "data-expanded": String(expanded), ...rest },
+        {
+          "data-host-nav-tree-group": id,
+          "data-expanded": String(expanded),
+          "data-active": active ? "true" : undefined,
+          ...rest,
+        },
         icon,
         label,
         actions,
@@ -86,7 +91,7 @@ function createStubUiRuntime(includeModernPrimitives) {
   };
 }
 
-function renderBuiltSettingsPage(apply) {
+function renderBuiltSettingsPage(apply, extraAccounts = []) {
   const pages = new Map();
   const effects = [];
   const snapshot = {
@@ -108,7 +113,7 @@ function renderBuiltSettingsPage(apply) {
       inbound: { pending: 0, retrying: 0, deadLetter: 0 },
       outbound: { pending: 0, retrying: 0, deadLetter: 0 },
       availableOperations: ["connection.disable", "connection.reconnect"],
-    }],
+    }, ...extraAccounts],
     bindings: [],
     pendingAuthorizations: [],
     availableOperations: ["target.credential.capture.create"],
@@ -197,17 +202,39 @@ test("the built browser graph uses Host WorkspaceColumns and NavTree without dup
   const previousRuntime = globalThis.__cordisxSharedReactRuntime;
   const moduleUrl = new URL("../dist/browser/module.js", import.meta.url);
   try {
+    const secondBot = {
+      connectionToken: "conn-lark-2",
+      adapterKind: "lark",
+      displayName: "Lark Bot",
+      connectionState: "ready",
+      configurationState: "ready",
+      implementationStatus: "implemented",
+      generation: 1,
+      lastGoodRevision: 1,
+      inbound: { pending: 0, retrying: 0, deadLetter: 0 },
+      outbound: { pending: 0, retrying: 0, deadLetter: 0 },
+      availableOperations: ["connection.disable"],
+    };
     globalThis.__cordisxSharedReactRuntime = createStubUiRuntime(true);
     const hostedMod = await import(`${moduleUrl.href}?with-workspace-columns`);
-    const hostedHtml = renderBuiltSettingsPage(hostedMod.apply);
-    assert.match(hostedHtml, /data-host-workspace-columns="true"/);
-    assert.match(hostedHtml, /data-middle-collapsible="true"/);
-    assert.match(hostedHtml, /data-host-nav-tree="true"/);
-    assert.match(hostedHtml, /data-host-nav-tree-item="true"/);
-    assert.match(hostedHtml, /data-host-brand-icon="true"/);
-    assert.doesNotMatch(hostedHtml, /class="cxc-sidebar-header"/);
-    assert.doesNotMatch(hostedHtml, /data-channel-sidebar-search="true"/);
-    assert.doesNotMatch(hostedHtml, /class="cxc-workspace"/);
+    // Single-device, single-bot auto-flattens to 1-level sidebar tree inside Host NavTree.
+    const singleBotHtml = renderBuiltSettingsPage(hostedMod.apply);
+    assert.match(singleBotHtml, /data-host-workspace-columns="true"/);
+    assert.match(singleBotHtml, /data-middle-collapsible="true"/);
+    assert.match(singleBotHtml, /data-host-nav-tree="true"/);
+    assert.match(singleBotHtml, /data-channel-tree-depth="1"/);
+    assert.doesNotMatch(singleBotHtml, /data-channel-bot-group="true"/);
+    assert.doesNotMatch(singleBotHtml, /class="cxc-sidebar-header"/);
+    assert.doesNotMatch(singleBotHtml, /data-channel-sidebar-search="true"/);
+    assert.doesNotMatch(singleBotHtml, /class="cxc-workspace"/);
+
+    // Single-device, multi-bot renders 2-level NavTreeGroup with BrandIcon and hover settings action.
+    const multiBotHtml = renderBuiltSettingsPage(hostedMod.apply, [secondBot]);
+    assert.match(multiBotHtml, /data-channel-tree-depth="2"/);
+    assert.match(multiBotHtml, /data-host-nav-tree="true"/);
+    assert.match(multiBotHtml, /data-host-nav-tree-group="conn-feishu-1"/);
+    assert.match(multiBotHtml, /data-host-brand-icon="true"/);
+    assert.match(multiBotHtml, /data-channel-bot-settings="conn-feishu-1"/);
 
     globalThis.__cordisxSharedReactRuntime = createStubUiRuntime(false);
     const fallbackMod = await import(`${moduleUrl.href}?without-workspace-columns`);

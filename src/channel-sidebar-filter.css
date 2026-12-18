@@ -386,6 +386,15 @@
   padding-top: 2px;
 }
 
+.cxc-sft-menu-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--cx-border, currentcolor) 55%, transparent);
+}
+
 .cxc-sft-reset-btn {
   display: inline-flex;
   align-items: center;

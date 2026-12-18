@@ -5,6 +5,11 @@ import type { ChannelManagerV11 } from "@cordisx/protocol/channel-manager/v11";
 import { useEffect, useMemo, useRef, useState } from "cordisx/react";
 import { Button, Icon } from "cordisx/ui";
 import { shouldDefaultToSettingsMode } from "../channel-chat-api.js";
+import {
+  filterChannelTree,
+  resolveChannelTreeDepth,
+  useChannelTreeConversations,
+} from "../channel-tree-conversations.js";
 import { resolveWorkspaceColumns } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import { buildDeviceNodes, type MeshChannelNode, useMeshChannelOverview } from "../mesh-channels.js";
@@ -22,21 +27,23 @@ import {
   type ChannelDetailTab,
   type ChannelDeviceFilter,
   type ChannelStateFilter,
-  filterChannelAccounts,
-  filterDeviceNodes,
+  filterVisibleDeviceNodes,
+  readHiddenNodeIds,
   readStoredSelection,
   resolveDetailTab,
   resolveSelectedDeviceConnection,
+  selectionKey,
   shouldGroupByDevice,
   useChannelWorkspaceModel,
   visibleDetailTabs,
+  writeHiddenNodeIds,
   writeStoredSelection,
 } from "../workspace-model.js";
 import { ChannelChatPane } from "./channel-chat-pane.js";
 import { ChannelDetailPane } from "./channel-detail-pane.js";
 import { ChannelSidebar } from "./channel-sidebar.js";
 import { ChannelCreate, type ChannelCreateActions } from "./create.js";
-import { DetailDeviceIndicator, DetailLeadingNavButton } from "./detail-header.js";
+import { DetailDeviceIndicator, DetailHeaderIconAction, DetailLeadingNavButton } from "./detail-header.js";
 import { RemoteChannelDetailPane } from "./remote-channel-detail-pane.js";
 
 function initialNarrowViewport(): boolean {
@@ -60,7 +67,13 @@ export function ChannelList(props: ChannelPageProps) {
     () => buildDeviceNodes(localAccounts, snapshot, meshOverview, locale),
     [localAccounts, snapshot, meshOverview, locale],
   );
-  const groupedByDevice = shouldGroupByDevice(devices);
+  const [hiddenNodeIds, setHiddenNodeIds] = useState<readonly string[]>(() => readHiddenNodeIds());
+  const visibleDevices = useMemo(
+    () => filterVisibleDeviceNodes(devices, hiddenNodeIds),
+    [devices, hiddenNodeIds],
+  );
+  const groupedByDevice = shouldGroupByDevice(visibleDevices);
+  const treeDepth = resolveChannelTreeDepth(visibleDevices);
 
   const initialSelection = useMemo(() => readStoredSelection(), []);
   const routeSelectedToken = routeToken(props.params.connectionToken);
@@ -74,6 +87,15 @@ export function ChannelList(props: ChannelPageProps) {
       }
       : undefined
   );
+  const [selectedConversationByBot, setSelectedConversationByBot] = useState<Readonly<Record<string, string>>>(() => {
+    if (!initialSelection.connectionToken || !initialSelection.conversationId) return {};
+    const storedKey = selectionKey(initialSelection.nodeId ?? "local", initialSelection.connectionToken);
+    return {
+      [storedKey]: initialSelection.conversationId,
+      [initialSelection.connectionToken]: initialSelection.conversationId,
+    };
+  });
+  const [expandedBotOverrides, setExpandedBotOverrides] = useState<Readonly<Record<string, boolean>>>({});
   const [requestedTab, setRequestedTab] = useState<ChannelDetailTab | undefined>(() => initialSelection.tab);
   const [paneMode, setPaneMode] = useState<"chat" | "settings">("chat");
   const [creatingTargetNodeId, setCreatingTargetNodeId] = useState<string | undefined>(undefined);
@@ -103,13 +125,55 @@ export function ChannelList(props: ChannelPageProps) {
     return () => media.removeEventListener?.("change", sync);
   }, [useHostColumns]);
 
-  const effectiveSelection = resolveSelectedDeviceConnection(devices, selection, initialSelection);
+  const effectiveSelection = resolveSelectedDeviceConnection(visibleDevices, selection, initialSelection);
   const selectedNode = effectiveSelection
-    ? devices.find(device => device.nodeId === effectiveSelection.nodeId)
+    ? visibleDevices.find(device => device.nodeId === effectiveSelection.nodeId)
     : undefined;
   const selectedAccount = effectiveSelection && selectedNode
     ? selectedNode.accounts.find(account => account.connectionToken === effectiveSelection.connectionToken)
     : undefined;
+  const activeBotKey = effectiveSelection
+    ? selectionKey(effectiveSelection.nodeId, effectiveSelection.connectionToken)
+    : undefined;
+
+  const expandedBotKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const device of visibleDevices) {
+      for (const account of device.accounts) {
+        const key = selectionKey(device.nodeId, account.connectionToken);
+        const expanded = treeDepth === 1
+          ? true
+          : key in expandedBotOverrides
+          ? Boolean(expandedBotOverrides[key])
+          : key === activeBotKey;
+        if (expanded) keys.push(key);
+      }
+    }
+    return keys;
+  }, [visibleDevices, treeDepth, expandedBotOverrides, activeBotKey]);
+
+  const { conversationsByBot, refreshBot, loadMoreBot } = useChannelTreeConversations({
+    devices: visibleDevices,
+    expandedBotKeys,
+    meshOverviewLoading,
+    manager,
+  });
+
+  const activeBotState = activeBotKey ? conversationsByBot[activeBotKey] : undefined;
+  const activeConversation = useMemo(() => {
+    const items = activeBotState?.items ?? [];
+    if (items.length === 0) return undefined;
+    const requestedId = activeBotKey
+      ? (selectedConversationByBot[activeBotKey]
+        ?? (effectiveSelection ? selectedConversationByBot[effectiveSelection.connectionToken] : undefined))
+      : undefined;
+    if (requestedId !== undefined) {
+      const matched = items.find(item => item.conversationId === requestedId);
+      if (matched) return matched;
+    }
+    return items[0];
+  }, [activeBotState?.items, activeBotKey, effectiveSelection?.connectionToken, selectedConversationByBot]);
+
   const pendingResolution = configurationOnly && configurationPendingTenantResolution(manager);
   const availableTabs = selectedAccount
     ? visibleDetailTabs(selectedAccount, { snapshotOnly, configurationOnly, pendingResolution })
@@ -128,10 +192,11 @@ export function ChannelList(props: ChannelPageProps) {
       writeStoredSelection({
         nodeId: effectiveSelection.nodeId,
         connectionToken: effectiveSelection.connectionToken,
+        ...(activeConversation === undefined ? {} : { conversationId: activeConversation.conversationId }),
         tab: activeTab,
       });
     }
-  }, [effectiveSelection?.nodeId, effectiveSelection?.connectionToken, activeTab]);
+  }, [effectiveSelection?.nodeId, effectiveSelection?.connectionToken, activeConversation?.conversationId, activeTab]);
 
   const desktopListCollapsed = !narrow && listCollapsed;
   useEffect(() => {
@@ -140,21 +205,25 @@ export function ChannelList(props: ChannelPageProps) {
   }, [desktopListCollapsed]);
 
   const effectiveDeviceFilter: ChannelDeviceFilter =
-    groupedByDevice && deviceFilter !== "all" && devices.some(device => device.nodeId === deviceFilter)
+    groupedByDevice && deviceFilter !== "all" && visibleDevices.some(device => device.nodeId === deviceFilter)
       ? deviceFilter
       : "all";
 
-  const filteredLocalAccounts = useMemo(
-    () => filterChannelAccounts(localAccounts, locale, query, stateFilter),
-    [localAccounts, locale, query, stateFilter],
+  const filteredTreeGroups = useMemo(
+    () => filterChannelTree(visibleDevices, conversationsByBot, locale, query, stateFilter, effectiveDeviceFilter),
+    [visibleDevices, conversationsByBot, locale, query, stateFilter, effectiveDeviceFilter],
   );
-  const filteredDeviceGroups = useMemo(
-    () => filterDeviceNodes(devices, locale, query, stateFilter, effectiveDeviceFilter),
-    [devices, locale, query, stateFilter, effectiveDeviceFilter],
+  const filteredFlatBots = useMemo(
+    () => filteredTreeGroups[0]?.bots ?? [],
+    [filteredTreeGroups],
+  );
+  const filteredLocalAccounts = useMemo(
+    () => filteredFlatBots.map(bot => bot.account),
+    [filteredFlatBots],
   );
   const totalConnectionCount = useMemo(
-    () => devices.reduce((sum, device) => sum + device.accounts.length, 0),
-    [devices],
+    () => visibleDevices.reduce((sum, device) => sum + device.accounts.length, 0),
+    [visibleDevices],
   );
 
   const credentialCreate = configurationOnly && configurationConnectionCreate(manager);
@@ -181,10 +250,77 @@ export function ChannelList(props: ChannelPageProps) {
     || typeof (manager as Partial<ChannelManagerV4>).configureConversationPolicy === "function"
   );
 
+  const resolveTargetNodeId = (nodeId?: string): string =>
+    nodeId ?? visibleDevices[0]?.nodeId ?? devices[0]?.nodeId ?? "local";
+
+  const handleHideDevice = (nodeId: string) => {
+    setHiddenNodeIds(current => {
+      if (current.includes(nodeId)) return current;
+      const next = [...current, nodeId];
+      writeHiddenNodeIds(next);
+      return next;
+    });
+    if (deviceFilter === nodeId) setDeviceFilter("all");
+  };
+
+  const handleToggleDeviceHidden = (nodeId: string) => {
+    setHiddenNodeIds(current => {
+      const next = current.includes(nodeId)
+        ? current.filter(id => id !== nodeId)
+        : [...current, nodeId];
+      writeHiddenNodeIds(next);
+      return next;
+    });
+    if (deviceFilter === nodeId) setDeviceFilter("all");
+  };
+
+  const handleShowAllDevices = () => {
+    setHiddenNodeIds([]);
+    writeHiddenNodeIds([]);
+  };
+
   const handleSelectConnection = (connectionToken: string, nodeId?: string) => {
+    const targetNodeId = resolveTargetNodeId(nodeId);
+    const targetAccount = devices
+      .find(device => device.nodeId === targetNodeId)
+      ?.accounts.find(account => account.connectionToken === connectionToken);
+    const mustSettings = shouldDefaultToSettingsMode(targetAccount);
     setCreatingTargetNodeId(undefined);
+    setPaneMode(mustSettings ? "settings" : "chat");
+    setSelection({ nodeId: targetNodeId, connectionToken });
+    if (narrow) setShowingDetail(true);
+  };
+
+  const handleBotExpandedChange = (connectionToken: string, expanded: boolean, nodeId?: string) => {
+    const targetNodeId = resolveTargetNodeId(nodeId);
+    const key = selectionKey(targetNodeId, connectionToken);
+    const targetAccount = devices
+      .find(device => device.nodeId === targetNodeId)
+      ?.accounts.find(account => account.connectionToken === connectionToken);
+    const mustSettings = shouldDefaultToSettingsMode(targetAccount);
+    setExpandedBotOverrides(current => ({ ...current, [key]: expanded }));
+    setCreatingTargetNodeId(undefined);
+    setSelection({ nodeId: targetNodeId, connectionToken });
+    setPaneMode(mustSettings ? "settings" : "chat");
+    if (narrow && mustSettings) setShowingDetail(true);
+  };
+
+  const handleSelectConversation = (connectionToken: string, conversationId: string, nodeId?: string) => {
+    const targetNodeId = resolveTargetNodeId(nodeId);
+    const key = selectionKey(targetNodeId, connectionToken);
+    setCreatingTargetNodeId(undefined);
+    setSelection({ nodeId: targetNodeId, connectionToken });
+    setSelectedConversationByBot(current => ({ ...current, [key]: conversationId }));
+    setExpandedBotOverrides(current => ({ ...current, [key]: true }));
     setPaneMode("chat");
-    setSelection(nodeId === undefined ? { connectionToken } : { nodeId, connectionToken });
+    if (narrow) setShowingDetail(true);
+  };
+
+  const handleOpenBotSettings = (connectionToken: string, nodeId?: string) => {
+    const targetNodeId = resolveTargetNodeId(nodeId);
+    setCreatingTargetNodeId(undefined);
+    setSelection({ nodeId: targetNodeId, connectionToken });
+    setPaneMode("settings");
     if (narrow) setShowingDetail(true);
   };
 
@@ -243,9 +379,25 @@ export function ChannelList(props: ChannelPageProps) {
       totalCount={totalConnectionCount}
       selectedToken={creatingTargetNodeId === undefined ? effectiveSelection?.connectionToken : undefined}
       selectedNodeId={creatingTargetNodeId === undefined ? effectiveSelection?.nodeId : undefined}
-      devices={devices}
-      deviceGroups={filteredDeviceGroups}
+      selectedConversationId={creatingTargetNodeId === undefined ? activeConversation?.conversationId : undefined}
+      paneMode={effectivePaneMode}
+      devices={visibleDevices}
+      allDevices={devices}
+      hiddenNodeIds={hiddenNodeIds}
+      onHideDevice={handleHideDevice}
+      onToggleDeviceHidden={handleToggleDeviceHidden}
+      onShowAllDevices={handleShowAllDevices}
+      treeGroups={filteredTreeGroups}
+      flatBotNodes={filteredFlatBots}
       groupedByDevice={groupedByDevice}
+      treeDepth={treeDepth}
+      conversationsByBot={conversationsByBot}
+      expandedBots={expandedBotOverrides}
+      onBotExpandedChange={handleBotExpandedChange}
+      onSelectConversation={handleSelectConversation}
+      onOpenBotSettings={handleOpenBotSettings}
+      onRetryBotConversations={botKey => refreshBot(botKey, false)}
+      onLoadMoreBotConversations={loadMoreBot}
       locale={locale}
       query={query}
       onQueryChange={setQuery}
@@ -306,11 +458,11 @@ export function ChannelList(props: ChannelPageProps) {
             </div>
           </div>
           <div className="cxc-detail-header-actions" data-channel-detail-actions="true">
-            <Button
-              variant="secondary"
-              className="cxc-detail-header-btn"
+            <DetailHeaderIconAction
+              icon={<Icon name="host:close" className="cxc-toolbar-icon" />}
+              label={copy(locale, "cancel")}
               disabled={createActions?.busy ?? false}
-              data-channel-form-action="cancel"
+              dataAttributes={{ "data-channel-form-action": "cancel" }}
               onClick={() => {
                 if (createActions?.onCancel) createActions.onCancel();
                 else {
@@ -318,9 +470,7 @@ export function ChannelList(props: ChannelPageProps) {
                   if (narrow) setShowingDetail(false);
                 }
               }}
-            >
-              {copy(locale, "cancel")}
-            </Button>
+            />
             <Button
               variant="primary"
               className="cxc-detail-header-btn"
@@ -328,7 +478,8 @@ export function ChannelList(props: ChannelPageProps) {
               data-channel-form-action="create"
               onClick={() => createActions?.onSubmit()}
             >
-              {copy(locale, "create.save")}
+              <Icon name="host:new" className="cxc-detail-header-btn-icon" />
+              <span>{copy(locale, "create.save")}</span>
             </Button>
           </div>
         </header>
@@ -362,6 +513,12 @@ export function ChannelList(props: ChannelPageProps) {
         node={selectedNode}
         selfNodeId={selfNodeId}
         account={selectedAccount}
+        conversation={activeConversation}
+        conversationsLoading={activeBotState?.loading ?? false}
+        conversationsFailed={activeBotState?.failed ?? false}
+        conversationsUnsupported={activeBotState?.unsupported ?? false}
+        usingLocalFallback={activeBotState?.usingLocalFallback ?? false}
+        hasAnyConversations={(activeBotState?.items.length ?? 0) > 0}
         meshOverviewLoading={meshOverviewLoading}
         groupedByDevice={groupedByDevice}
         narrow={narrow}
@@ -369,6 +526,8 @@ export function ChannelList(props: ChannelPageProps) {
         onReturnToList={() => setShowingDetail(false)}
         onExpandList={() => setListCollapsed(false)}
         onOpenSettings={() => setPaneMode("settings")}
+        onRetryConversations={activeBotKey ? () => refreshBot(activeBotKey, false) : undefined}
+        onMessageSent={activeBotKey ? () => refreshBot(activeBotKey, true) : undefined}
       />
     )
     : selectedNode && !selectedNode.isSelf && selectedAccount

@@ -1,38 +1,64 @@
-import type { BrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "cordisx/react";
 import { Button, Icon } from "cordisx/ui";
+import type { MeshChannelConversationItem } from "../channel-chat-api.js";
 import {
-  type HostBrandIconComponent,
-  type HostIconButtonComponent,
-  resolveBrandIcon,
-  resolveIconButton,
-  resolveNavTree,
-} from "../host-workspace.js";
+  type BotConversationsState,
+  botTreeKey,
+  type ChannelTreeDepth,
+  type FilteredBotTreeNode,
+  type FilteredDeviceTreeGroup,
+} from "../channel-tree-conversations.js";
+import { resolveBrandIcon, resolveIconButton, resolveNavTree } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import { formatDeviceGroupLabel, type MeshChannelNode } from "../mesh-channels.js";
-import { channelPlatformIcon } from "../platform-icons.js";
 import {
   type ChannelDeviceFilter,
   type ChannelStateFilter,
   connectionDisplayName,
-  connectionStatusTone,
   connectionSummaryText,
   type FilteredDeviceGroup,
   readCollapsedDevices,
-  selectionKey,
   writeCollapsedDevices,
 } from "../workspace-model.js";
+import { type DeviceContextMenuState, DeviceFolderContextMenu } from "./channel-device-visibility.js";
 import { ChannelSidebarActiveFilters, ChannelSidebarSearchPanel } from "./channel-sidebar-filter.js";
+import {
+  ChannelConversationTreeLeaf,
+  ChannelTreeGroupRow,
+  ConnectionBotVisual,
+  DeviceFolderVisual,
+  ToolbarIconAction,
+  TreeRowActionButton,
+} from "./channel-sidebar-tree.js";
 
 export interface ChannelSidebarProps {
   readonly accounts: readonly ChannelManagerAccountV4[];
   readonly totalCount: number;
   readonly selectedToken: string | undefined;
   readonly selectedNodeId?: string | undefined;
+  readonly selectedConversationId?: string | undefined;
+  readonly paneMode?: "chat" | "settings" | undefined;
   readonly devices?: readonly MeshChannelNode[] | undefined;
+  readonly allDevices?: readonly MeshChannelNode[] | undefined;
+  readonly hiddenNodeIds?: readonly string[] | undefined;
+  readonly onHideDevice?: ((nodeId: string) => void) | undefined;
+  readonly onToggleDeviceHidden?: ((nodeId: string) => void) | undefined;
+  readonly onShowAllDevices?: (() => void) | undefined;
   readonly deviceGroups?: readonly FilteredDeviceGroup[] | undefined;
+  readonly treeGroups?: readonly FilteredDeviceTreeGroup[] | undefined;
+  readonly flatBotNodes?: readonly FilteredBotTreeNode[] | undefined;
   readonly groupedByDevice?: boolean | undefined;
+  readonly treeDepth?: ChannelTreeDepth | undefined;
+  readonly conversationsByBot?: Readonly<Record<string, BotConversationsState>> | undefined;
+  readonly expandedBots?: Readonly<Record<string, boolean>> | undefined;
+  readonly onBotExpandedChange?: ((connectionToken: string, expanded: boolean, nodeId?: string) => void) | undefined;
+  readonly onSelectConversation?:
+    | ((connectionToken: string, conversationId: string, nodeId?: string) => void)
+    | undefined;
+  readonly onOpenBotSettings?: ((connectionToken: string, nodeId?: string) => void) | undefined;
+  readonly onRetryBotConversations?: ((botKey: string) => void) | undefined;
+  readonly onLoadMoreBotConversations?: ((botKey: string) => void) | undefined;
   readonly locale: string;
   readonly query: string;
   readonly onQueryChange: (next: string) => void;
@@ -54,148 +80,11 @@ export interface ChannelSidebarProps {
   readonly onCollapseList?: (() => void) | undefined;
 }
 
-interface FlatRowEntry {
+interface FlatConversationEntry {
   readonly key: string;
   readonly nodeId: string | undefined;
-  readonly account: ChannelManagerAccountV4;
-}
-
-function rasterDataUrl(mediaType: string, data: string): string {
-  return `data:${mediaType};base64,${data}`;
-}
-
-function ConnectionLeafVisual({
-  account,
-  HostBrandIcon,
-}: {
-  readonly account: ChannelManagerAccountV4;
-  readonly HostBrandIcon: HostBrandIconComponent | undefined;
-}) {
-  const [avatarFailed, setAvatarFailed] = useState(false);
-  const avatar = account.accountAvatar;
-  const showAvatar = avatar !== undefined && !avatarFailed;
-  const platformIcon: BrandIconV1 = channelPlatformIcon(account.adapterKind);
-  const tone = connectionStatusTone(account);
-
-  const glyph = showAvatar
-    ? (
-      <img
-        className="cxc-tree-avatar"
-        src={rasterDataUrl(avatar.mediaType, avatar.data)}
-        alt=""
-        draggable={false}
-        onError={() => setAvatarFailed(true)}
-      />
-    )
-    : HostBrandIcon
-    ? <HostBrandIcon kind="provider" id={account.adapterKind} icon={platformIcon} size={16} />
-    : typeof platformIcon === "string"
-    ? <Icon name={platformIcon} className="cxc-tree-glyph" />
-    : (
-      <img
-        className="cxc-tree-platform-img"
-        src={rasterDataUrl(platformIcon.image.mediaType, platformIcon.image.data)}
-        alt=""
-        draggable={false}
-      />
-    );
-
-  return (
-    <span className="cxc-tree-visual">
-      {glyph}
-      <span className="cxc-tree-status-dot" data-tone={tone} aria-hidden="true" />
-    </span>
-  );
-}
-
-function DeviceFolderVisual({
-  node,
-  locale,
-}: {
-  readonly node: MeshChannelNode;
-  readonly locale: string;
-}) {
-  return (
-    <span className="cxc-tree-visual" data-device-visual="true">
-      <Icon name={node.isSelf ? "host:monitor" : "host:cluster"} className="cxc-tree-glyph" />
-      <span
-        className="cxc-tree-status-dot"
-        data-online={node.online ? "true" : "false"}
-        title={copy(locale, node.online ? "device.online" : "device.offline")}
-        aria-hidden="true"
-      />
-    </span>
-  );
-}
-
-function ToolbarIconAction({
-  HostIconButton,
-  icon,
-  label,
-  className,
-  active,
-  disabled,
-  ariaExpanded,
-  ariaPressed,
-  dataFilterActive,
-  dataDeviceAdd,
-  title,
-  onClick,
-  onPointerDown,
-}: {
-  readonly HostIconButton: HostIconButtonComponent | undefined;
-  readonly icon: ReactNode;
-  readonly label: string;
-  readonly className?: string;
-  readonly active?: boolean;
-  readonly disabled?: boolean;
-  readonly ariaExpanded?: boolean;
-  readonly ariaPressed?: boolean;
-  readonly dataFilterActive?: boolean;
-  readonly dataDeviceAdd?: string;
-  readonly title?: string;
-  readonly onClick: (event: { stopPropagation: () => void }) => void;
-  readonly onPointerDown?: (event: { stopPropagation: () => void }) => void;
-}) {
-  const sharedData = {
-    ...(dataFilterActive ? { "data-filter-active": "true" } : {}),
-    ...(dataDeviceAdd === undefined ? {} : { "data-device-add": dataDeviceAdd }),
-  };
-
-  if (HostIconButton) {
-    return (
-      <HostIconButton
-        icon={icon}
-        label={label}
-        {...(title === undefined ? {} : { title })}
-        {...(className === undefined ? {} : { className })}
-        {...(active ? { active: true } : {})}
-        {...(disabled ? { disabled: true } : {})}
-        {...(ariaExpanded === undefined ? {} : { "aria-expanded": ariaExpanded })}
-        {...(ariaPressed === undefined ? {} : { "aria-pressed": ariaPressed })}
-        {...sharedData}
-        onPointerDown={onPointerDown}
-        onClick={onClick}
-      />
-    );
-  }
-
-  return (
-    <button
-      type="button"
-      className={className ? `cxc-sidebar-icon-btn ${className}` : "cxc-sidebar-icon-btn"}
-      aria-label={label}
-      title={title ?? label}
-      disabled={disabled}
-      aria-expanded={ariaExpanded}
-      aria-pressed={ariaPressed}
-      {...sharedData}
-      onPointerDown={onPointerDown}
-      onClick={onClick}
-    >
-      {icon}
-    </button>
-  );
+  readonly connectionToken: string;
+  readonly conversationId: string;
 }
 
 export function ChannelSidebar({
@@ -203,9 +92,26 @@ export function ChannelSidebar({
   totalCount,
   selectedToken,
   selectedNodeId,
+  selectedConversationId,
+  paneMode = "chat",
   devices,
+  allDevices,
+  hiddenNodeIds = [],
+  onHideDevice,
+  onToggleDeviceHidden,
+  onShowAllDevices,
   deviceGroups,
+  treeGroups,
+  flatBotNodes,
   groupedByDevice = false,
+  treeDepth,
+  conversationsByBot,
+  expandedBots,
+  onBotExpandedChange,
+  onSelectConversation,
+  onOpenBotSettings,
+  onRetryBotConversations,
+  onLoadMoreBotConversations,
   locale,
   query,
   onQueryChange,
@@ -241,15 +147,25 @@ export function ChannelSidebar({
   const [collapsedDevices, setCollapsedDevices] = useState<Readonly<Record<string, boolean>>>(() =>
     readCollapsedDevices()
   );
+  const [uncontrolledExpandedBots, setUncontrolledExpandedBots] = useState<Readonly<Record<string, boolean>>>({});
+  const [deviceContextMenu, setDeviceContextMenu] = useState<DeviceContextMenuState | undefined>(undefined);
   const searchPanelRef = useRef<HTMLDivElement>(null);
-  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const leafRefs = useRef(new Map<string, HTMLButtonElement>());
 
   const trimmedQuery = query.trim();
   const hasTextFilter = trimmedQuery !== "";
   const hasStateFilter = stateFilter !== "all";
   const hasDeviceFilter = groupedByDevice && deviceFilter !== "all";
   const hasFilter = hasTextFilter || hasStateFilter || hasDeviceFilter;
-  const availableDevices = devices ?? deviceGroups?.map(group => group.node);
+  const availableDevices = devices ?? treeGroups?.map(group => group.node) ?? deviceGroups?.map(group => group.node);
+  const discoveredDevices = allDevices ?? availableDevices;
+  const allDevicesHidden = discoveredDevices !== undefined
+    && discoveredDevices.length > 0
+    && availableDevices !== undefined
+    && availableDevices.length === 0;
+  const localDeviceNode = availableDevices?.find(device => device.isSelf) ?? availableDevices?.[0];
+  const resolvedTreeDepth: ChannelTreeDepth = treeDepth
+    ?? (groupedByDevice ? 3 : totalCount === 1 ? 1 : 2);
 
   useEffect(() => {
     if (!searchOpen || typeof requestAnimationFrame !== "function") return;
@@ -258,6 +174,28 @@ export function ChannelSidebar({
     });
     return () => cancelAnimationFrame(frame);
   }, [searchOpen]);
+
+  const effectiveTreeGroups: readonly FilteredDeviceTreeGroup[] | undefined = useMemo(() => {
+    if (treeGroups) return treeGroups;
+    if (!deviceGroups) return undefined;
+    return deviceGroups.map(group => ({
+      node: group.node,
+      bots: group.accounts.map(account => ({
+        account,
+        matchedByConversation: false,
+        visibleConversations: undefined,
+      })),
+    }));
+  }, [treeGroups, deviceGroups]);
+
+  const effectiveFlatBots: readonly FilteredBotTreeNode[] = useMemo(() => {
+    if (flatBotNodes) return flatBotNodes;
+    return accounts.map(account => ({
+      account,
+      matchedByConversation: false,
+      visibleConversations: undefined,
+    }));
+  }, [flatBotNodes, accounts]);
 
   const isDeviceExpanded = (nodeId: string): boolean => hasFilter || !collapsedDevices[nodeId];
 
@@ -269,47 +207,108 @@ export function ChannelSidebar({
     });
   };
 
-  const flatRows: FlatRowEntry[] = groupedByDevice && deviceGroups
-    ? deviceGroups.flatMap(group =>
-      !isDeviceExpanded(group.node.nodeId)
-        ? []
-        : group.accounts.map(account => ({
-          key: selectionKey(group.node.nodeId, account.connectionToken),
-          nodeId: group.node.nodeId,
-          account,
-        }))
-    )
-    : accounts.map(account => ({
-      key: selectedNodeId ? selectionKey(selectedNodeId, account.connectionToken) : account.connectionToken,
-      nodeId: undefined,
-      account,
-    }));
-
-  const isRowSelected = (account: ChannelManagerAccountV4, nodeId: string | undefined): boolean => {
+  const isBotSelected = (account: ChannelManagerAccountV4, nodeId: string | undefined): boolean => {
     if (account.connectionToken !== selectedToken) return false;
     if (nodeId !== undefined && selectedNodeId !== undefined) return nodeId === selectedNodeId;
     return true;
   };
 
-  const handleRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>, rowKey: string) => {
-    if (flatRows.length <= 1) return;
-    const currentIndex = flatRows.findIndex(item => item.key === rowKey);
+  const lookupBotState = (
+    connectionToken: string,
+    nodeId: string | undefined,
+  ): BotConversationsState | undefined => {
+    if (!conversationsByBot) return undefined;
+    const effectiveNodeId = nodeId ?? localDeviceNode?.nodeId ?? selectedNodeId;
+    if (effectiveNodeId !== undefined) {
+      const scoped = conversationsByBot[botTreeKey(effectiveNodeId, connectionToken)];
+      if (scoped !== undefined) return scoped;
+    }
+    return conversationsByBot[connectionToken];
+  };
+
+  const isBotExpanded = (botNode: FilteredBotTreeNode, nodeId: string | undefined): boolean => {
+    if (hasTextFilter && botNode.matchedByConversation) return true;
+    const effectiveNodeId = nodeId ?? localDeviceNode?.nodeId;
+    const scopedKey = botTreeKey(effectiveNodeId, botNode.account.connectionToken);
+    const localKey = botTreeKey(nodeId, botNode.account.connectionToken);
+    if (expandedBots !== undefined) {
+      if (scopedKey in expandedBots) return Boolean(expandedBots[scopedKey]);
+      if (localKey in expandedBots) return Boolean(expandedBots[localKey]);
+      if (botNode.account.connectionToken in expandedBots) {
+        return Boolean(expandedBots[botNode.account.connectionToken]);
+      }
+    }
+    if (scopedKey in uncontrolledExpandedBots) return Boolean(uncontrolledExpandedBots[scopedKey]);
+    if (localKey in uncontrolledExpandedBots) return Boolean(uncontrolledExpandedBots[localKey]);
+    return isBotSelected(botNode.account, nodeId);
+  };
+
+  const handleToggleBot = (account: ChannelManagerAccountV4, nodeId: string | undefined, expanded: boolean) => {
+    const key = botTreeKey(nodeId, account.connectionToken);
+    if (onBotExpandedChange) {
+      onBotExpandedChange(account.connectionToken, expanded, nodeId);
+      return;
+    }
+    setUncontrolledExpandedBots(current => ({ ...current, [key]: expanded }));
+    onSelect(account.connectionToken, nodeId);
+  };
+
+  const visibleBotConversations = (
+    botNode: FilteredBotTreeNode,
+    nodeId: string | undefined,
+  ): readonly MeshChannelConversationItem[] => {
+    if (botNode.visibleConversations !== undefined) return botNode.visibleConversations;
+    return lookupBotState(botNode.account.connectionToken, nodeId)?.items ?? [];
+  };
+
+  const flatLeaves: FlatConversationEntry[] = [];
+  const collectLeaves = (bots: readonly FilteredBotTreeNode[], nodeId: string | undefined, forceExpanded = false) => {
+    for (const botNode of bots) {
+      if (!forceExpanded && !isBotExpanded(botNode, nodeId)) continue;
+      const items = visibleBotConversations(botNode, nodeId);
+      const bKey = botTreeKey(nodeId, botNode.account.connectionToken);
+      for (const item of items) {
+        flatLeaves.push({
+          key: `${bKey}::${item.conversationId}`,
+          nodeId,
+          connectionToken: botNode.account.connectionToken,
+          conversationId: item.conversationId,
+        });
+      }
+    }
+  };
+  if (resolvedTreeDepth === 3 && effectiveTreeGroups) {
+    for (const group of effectiveTreeGroups) {
+      if (!isDeviceExpanded(group.node.nodeId)) continue;
+      collectLeaves(group.bots, group.node.nodeId);
+    }
+  } else {
+    collectLeaves(effectiveFlatBots, undefined, resolvedTreeDepth === 1);
+  }
+
+  const handleLeafKeyDown = (event: KeyboardEvent<HTMLButtonElement>, leafKey: string) => {
+    if (flatLeaves.length <= 1) return;
+    const currentIndex = flatLeaves.findIndex(item => item.key === leafKey);
     if (currentIndex < 0) return;
     const nextIndex = event.key === "ArrowDown"
-      ? (currentIndex + 1) % flatRows.length
+      ? (currentIndex + 1) % flatLeaves.length
       : event.key === "ArrowUp"
-      ? (currentIndex - 1 + flatRows.length) % flatRows.length
+      ? (currentIndex - 1 + flatLeaves.length) % flatLeaves.length
       : event.key === "Home"
       ? 0
       : event.key === "End"
-      ? flatRows.length - 1
+      ? flatLeaves.length - 1
       : undefined;
     if (nextIndex === undefined) return;
     event.preventDefault();
-    const target = flatRows[nextIndex];
+    const target = flatLeaves[nextIndex];
     if (!target) return;
-    rowRefs.current.get(target.key)?.focus({ preventScroll: true });
-    onSelect(target.account.connectionToken, target.nodeId);
+    leafRefs.current.get(target.key)?.focus({ preventScroll: true });
+    if (onSelectConversation) {
+      onSelectConversation(target.connectionToken, target.conversationId, target.nodeId);
+    } else {
+      onSelect(target.connectionToken, target.nodeId);
+    }
   };
 
   const clearFilters = () => {
@@ -318,64 +317,183 @@ export function ChannelSidebar({
     onDeviceFilterChange?.("all");
   };
 
-  const renderConnectionLeaf = (account: ChannelManagerAccountV4, nodeId: string | undefined) => {
-    const rowKey = nodeId === undefined ? account.connectionToken : selectionKey(nodeId, account.connectionToken);
-    const isSelected = isRowSelected(account, nodeId);
-    const title = connectionDisplayName(account, locale);
-    const summary = connectionSummaryText(account, locale);
-    const tooltip = `${title} · ${summary}`;
-    const visual = <ConnectionLeafVisual account={account} HostBrandIcon={HostBrandIcon} />;
-
-    if (HostNavTree) {
-      const { NavTreeItem } = HostNavTree;
+  const renderBotChildren = (
+    botNode: FilteredBotTreeNode,
+    nodeId: string | undefined,
+    deviceNode: MeshChannelNode | undefined,
+  ) => {
+    const { account } = botNode;
+    const isOfflineNode = deviceNode !== undefined && !deviceNode.isSelf && !deviceNode.online;
+    if (isOfflineNode) {
       return (
-        <NavTreeItem
-          key={rowKey}
-          ref={node => {
-            if (node === null) rowRefs.current.delete(rowKey);
-            else rowRefs.current.set(rowKey, node);
-          }}
-          className="cxc-channel-leaf"
-          label={title}
-          icon={visual}
-          active={isSelected}
-          title={tooltip}
-          aria-pressed={isSelected}
-          data-selected={isSelected ? "true" : undefined}
-          data-connection-token={account.connectionToken}
-          {...(nodeId === undefined ? {} : { "data-node-id": nodeId })}
-          onSelect={() => onSelect(account.connectionToken, nodeId)}
-          onKeyDown={event => handleRowKeyDown(event, rowKey)}
-        />
+        <p className="cxc-tree-group-empty" data-channel-bot-status-leaf="offline">
+          {copy(locale, "device.offline")}
+        </p>
+      );
+    }
+
+    const botState = lookupBotState(account.connectionToken, nodeId);
+    const items = visibleBotConversations(botNode, nodeId);
+    const bKey = botTreeKey(nodeId ?? localDeviceNode?.nodeId ?? selectedNodeId, account.connectionToken);
+
+    if (botState?.unsupported) {
+      return (
+        <p className="cxc-tree-group-empty" data-channel-bot-status-leaf="unsupported">
+          {copy(locale, "chat.tree.upgrade")}
+        </p>
+      );
+    }
+
+    if (items.length === 0) {
+      if (botState?.loading) {
+        return (
+          <p className="cxc-tree-group-empty" data-channel-bot-status-leaf="loading" aria-busy="true">
+            {copy(locale, "chat.tree.loading")}
+          </p>
+        );
+      }
+      if (botState?.failed) {
+        return (
+          <div className="cxc-tree-status-leaf-row" data-channel-bot-status-leaf="failed">
+            <span className="cxc-tree-status-leaf-text">{copy(locale, "chat.tree.failed")}</span>
+            {onRetryBotConversations
+              ? (
+                <button
+                  type="button"
+                  className="cxc-tree-status-retry-btn"
+                  onClick={() => onRetryBotConversations(bKey)}
+                >
+                  {copy(locale, "configuration.retry")}
+                </button>
+              )
+              : null}
+          </div>
+        );
+      }
+      return (
+        <p className="cxc-tree-group-empty" data-channel-bot-status-leaf="empty">
+          {copy(locale, hasTextFilter ? "chat.conversations.no-match" : "chat.tree.empty")}
+        </p>
       );
     }
 
     return (
-      <button
-        key={rowKey}
-        ref={node => {
-          if (node === null) rowRefs.current.delete(rowKey);
-          else rowRefs.current.set(rowKey, node);
-        }}
-        type="button"
-        className="cxc-tree-item-fallback cxc-channel-leaf"
-        title={tooltip}
-        aria-current={isSelected ? "page" : undefined}
-        aria-pressed={isSelected}
-        data-active={isSelected ? "true" : undefined}
-        data-selected={isSelected ? "true" : undefined}
-        data-connection-token={account.connectionToken}
-        {...(nodeId === undefined ? {} : { "data-node-id": nodeId })}
-        onClick={() => onSelect(account.connectionToken, nodeId)}
-        onKeyDown={event => handleRowKeyDown(event, rowKey)}
-      >
-        <span className="cxc-tree-item-icon" aria-hidden="true">{visual}</span>
-        <span className="cxc-tree-item-label">{title}</span>
-      </button>
+      <>
+        {items.map(conversation => {
+          const leafKey = `${botTreeKey(nodeId, account.connectionToken)}::${conversation.conversationId}`;
+          const selected = isBotSelected(account, nodeId)
+            && paneMode !== "settings"
+            && selectedConversationId === conversation.conversationId;
+          return (
+            <ChannelConversationTreeLeaf
+              key={leafKey}
+              HostNavTree={HostNavTree}
+              locale={locale}
+              account={account}
+              conversation={conversation}
+              nodeId={nodeId}
+              selected={selected}
+              onRef={node => {
+                if (node === null) leafRefs.current.delete(leafKey);
+                else leafRefs.current.set(leafKey, node);
+              }}
+              onSelect={() => {
+                if (onSelectConversation) {
+                  onSelectConversation(account.connectionToken, conversation.conversationId, nodeId);
+                } else {
+                  onSelect(account.connectionToken, nodeId);
+                }
+              }}
+              onKeyDown={event => handleLeafKeyDown(event, leafKey)}
+            />
+          );
+        })}
+        {botNode.visibleConversations === undefined && botState?.nextCursor && onLoadMoreBotConversations
+          ? (
+            <button
+              type="button"
+              className="cxc-tree-load-more-btn"
+              disabled={botState.loadingMore}
+              data-channel-bot-load-more={bKey}
+              onClick={() => onLoadMoreBotConversations(bKey)}
+            >
+              {copy(locale, botState.loadingMore ? "logs.loading-more" : "logs.load-more")}
+            </button>
+          )
+          : null}
+      </>
     );
   };
 
-  const renderDeviceGroup = ({ node, accounts: nodeAccounts }: FilteredDeviceGroup) => {
+  const renderBotGroup = (
+    botNode: FilteredBotTreeNode,
+    nodeId: string | undefined,
+    deviceNode: MeshChannelNode | undefined,
+  ) => {
+    const { account } = botNode;
+    const bKey = botTreeKey(nodeId, account.connectionToken);
+    const expanded = isBotExpanded(botNode, nodeId);
+    const selected = isBotSelected(account, nodeId);
+    const title = connectionDisplayName(account, locale);
+    const tooltip = `${title} · ${connectionSummaryText(account, locale)}`;
+    const settingsLabel = copy(locale, "chat.open-settings");
+    const settingsAction = onOpenBotSettings
+      ? (
+        <div
+          className="cxc-group-actions-slot"
+          role="group"
+          aria-label={copy(locale, "tree.group-actions")}
+        >
+          <TreeRowActionButton
+            icon={<Icon name="host:settings" className="cxc-tree-action-icon" />}
+            label={settingsLabel}
+            title={settingsLabel}
+            active={selected && paneMode === "settings"}
+            dataBotSettings={account.connectionToken}
+            {...(nodeId === undefined ? {} : { dataNodeId: nodeId })}
+            onClick={event => {
+              event.stopPropagation();
+              onOpenBotSettings(account.connectionToken, nodeId);
+            }}
+          />
+        </div>
+      )
+      : undefined;
+
+    return (
+      <ChannelTreeGroupRow
+        key={bKey}
+        HostNavTree={HostNavTree}
+        id={bKey}
+        label={title}
+        title={tooltip}
+        icon={<ConnectionBotVisual account={account} HostBrandIcon={HostBrandIcon} />}
+        expanded={expanded}
+        active={selected}
+        actions={settingsAction}
+        actionCount={settingsAction ? 1 : 0}
+        className="cxc-channel-bot-group"
+        headerClassName="cxc-tree-bot-header"
+        toggleClassName="cxc-tree-bot-toggle"
+        dataAttributes={{
+          "data-channel-bot-group": "true",
+          "data-connection-token": account.connectionToken,
+          ...(nodeId === undefined ? {} : { "data-node-id": nodeId }),
+          "data-selected": selected ? "true" : undefined,
+        }}
+        toggleDataAttributes={{
+          "data-selected": selected ? "true" : undefined,
+          "data-connection-token": account.connectionToken,
+          ...(nodeId === undefined ? {} : { "data-node-id": nodeId }),
+        }}
+        onExpandedChange={next => handleToggleBot(account, nodeId, next)}
+      >
+        {expanded ? renderBotChildren(botNode, nodeId, deviceNode) : null}
+      </ChannelTreeGroupRow>
+    );
+  };
+
+  const renderDeviceGroup = ({ node, bots }: FilteredDeviceTreeGroup) => {
     const expanded = isDeviceExpanded(node.nodeId);
     const deviceLabel = formatDeviceGroupLabel(node, locale);
     const allowAdd = canCreateOnDevice ? canCreateOnDevice(node) : (canCreate && node.online);
@@ -383,19 +501,16 @@ export function ChannelSidebar({
     const addTitle = allowAdd
       ? addLabel
       : copy(locale, node.online ? "create.unavailable" : "device.offline");
-    const groupHasSelected = nodeAccounts.some(account => isRowSelected(account, node.nodeId));
-    const deviceIcon = <DeviceFolderVisual node={node} locale={locale} />;
+    const groupHasSelected = bots.some(bot => isBotSelected(bot.account, node.nodeId));
+    const isMenuOpen = deviceContextMenu?.nodeId === node.nodeId;
     const addAction = onCreate
       ? (
-        <ToolbarIconAction
-          HostIconButton={HostIconButton}
+        <TreeRowActionButton
           icon={<Icon name="host:new" className="cxc-tree-action-icon" />}
           label={addLabel}
           title={addTitle}
-          className="cxc-tree-group-add-btn"
           disabled={!allowAdd}
           dataDeviceAdd={node.nodeId}
-          onPointerDown={event => event.stopPropagation()}
           onClick={event => {
             event.stopPropagation();
             onCreate(node.nodeId);
@@ -403,8 +518,59 @@ export function ChannelSidebar({
         />
       )
       : undefined;
+    const moreAction = onHideDevice
+      ? (
+        <TreeRowActionButton
+          icon={<Icon name="host:more" className="cxc-tree-action-icon" />}
+          label={`${copy(locale, "tree.group-actions")}: ${deviceLabel}`}
+          title={copy(locale, "tree.group-actions")}
+          ariaHaspopup="menu"
+          ariaExpanded={isMenuOpen}
+          dataDeviceMore={node.nodeId}
+          onClick={event => {
+            event.stopPropagation();
+            if (isMenuOpen) {
+              setDeviceContextMenu(undefined);
+              return;
+            }
+            const rect = event.currentTarget.getBoundingClientRect?.();
+            setDeviceContextMenu({
+              x: rect ? rect.left : 120,
+              y: rect ? rect.bottom + 4 : 120,
+              nodeId: node.nodeId,
+              canAdd: allowAdd && onCreate !== undefined,
+            });
+          }}
+        />
+      )
+      : undefined;
+    const actionCount = (addAction ? 1 : 0) + (moreAction ? 1 : 0);
+    const groupActions = actionCount > 0
+      ? (
+        <div
+          className="cxc-group-actions-slot"
+          role="group"
+          aria-label={copy(locale, "tree.group-actions")}
+          data-open={isMenuOpen ? "true" : undefined}
+        >
+          {addAction}
+          {moreAction}
+        </div>
+      )
+      : undefined;
+    const handleDeviceContextMenu = onHideDevice
+      ? (event: { preventDefault: () => void; clientX: number; clientY: number }) => {
+        event.preventDefault();
+        setDeviceContextMenu({
+          x: event.clientX,
+          y: event.clientY,
+          nodeId: node.nodeId,
+          canAdd: allowAdd && onCreate !== undefined,
+        });
+      }
+      : undefined;
 
-    const childrenContent = nodeAccounts.length === 0
+    const childrenContent = bots.length === 0
       ? (
         <p className="cxc-tree-group-empty">
           {!node.online
@@ -414,69 +580,30 @@ export function ChannelSidebar({
             : copy(locale, "device.empty")}
         </p>
       )
-      : nodeAccounts.map(account => renderConnectionLeaf(account, node.nodeId));
-
-    if (HostNavTree) {
-      const { NavTreeGroup } = HostNavTree;
-      return (
-        <NavTreeGroup
-          key={node.nodeId}
-          id={node.nodeId}
-          label={deviceLabel}
-          icon={deviceIcon}
-          expanded={expanded}
-          active={groupHasSelected}
-          onExpandedChange={next => setDeviceExpanded(node.nodeId, next)}
-          {...(addAction === undefined ? {} : { actions: addAction })}
-          data-device-group={node.nodeId}
-          data-device-self={node.isSelf ? "true" : undefined}
-          data-device-online={node.online ? "true" : "false"}
-        >
-          {childrenContent}
-        </NavTreeGroup>
-      );
-    }
+      : bots.map(botNode => renderBotGroup(botNode, node.nodeId, node));
 
     return (
-      <div
+      <ChannelTreeGroupRow
         key={node.nodeId}
-        className="cxc-tree-group-fallback"
-        role="group"
-        aria-label={deviceLabel}
-        data-device-group={node.nodeId}
-        data-device-self={node.isSelf ? "true" : undefined}
-        data-device-online={node.online ? "true" : "false"}
-        data-expanded={expanded ? "true" : "false"}
-        data-has-active={groupHasSelected ? "true" : undefined}
+        HostNavTree={HostNavTree}
+        id={node.nodeId}
+        label={deviceLabel}
+        icon={<DeviceFolderVisual node={node} locale={locale} />}
+        expanded={expanded}
+        active={groupHasSelected}
+        actions={groupActions}
+        actionCount={actionCount}
+        menuOpen={isMenuOpen}
+        dataAttributes={{
+          "data-device-group": node.nodeId,
+          "data-device-self": node.isSelf ? "true" : undefined,
+          "data-device-online": node.online ? "true" : "false",
+        }}
+        onExpandedChange={next => setDeviceExpanded(node.nodeId, next)}
+        onContextMenu={handleDeviceContextMenu}
       >
-        <div className="cxc-tree-group-header" data-has-actions={addAction ? "true" : undefined}>
-          <button
-            type="button"
-            className="cxc-tree-group-toggle"
-            aria-expanded={expanded}
-            onClick={() => setDeviceExpanded(node.nodeId, !expanded)}
-            onKeyDown={event => {
-              if (event.key === "ArrowLeft" && expanded) {
-                event.preventDefault();
-                setDeviceExpanded(node.nodeId, false);
-              } else if (event.key === "ArrowRight" && !expanded) {
-                event.preventDefault();
-                setDeviceExpanded(node.nodeId, true);
-              }
-            }}
-          >
-            <span className="cxc-tree-group-icon" aria-hidden="true">{deviceIcon}</span>
-            <span className="cxc-tree-group-heading">
-              <span className="cxc-tree-group-label">{deviceLabel}</span>
-              <span className="cxc-tree-chevron" data-collapsed={!expanded ? "true" : undefined} aria-hidden="true">
-                <Icon name="host:chevron-right" className="cxc-tree-chevron-icon" />
-              </span>
-            </span>
-          </button>
-          {addAction ? <div className="cxc-tree-group-actions">{addAction}</div> : null}
-        </div>
-        {expanded ? <div className="cxc-tree-children">{childrenContent}</div> : null}
-      </div>
+        {childrenContent}
+      </ChannelTreeGroupRow>
     );
   };
 
@@ -494,6 +621,7 @@ export function ChannelSidebar({
       aria-label={copy(locale, "accounts")}
       data-channel-sidebar="true"
       data-grouped-by-device={groupedByDevice ? "true" : undefined}
+      data-channel-tree-depth={String(resolvedTreeDepth)}
     >
       {headerHosted ? null : (
         <header className="cxc-sidebar-header">
@@ -557,6 +685,10 @@ export function ChannelSidebar({
             stateFilter={stateFilter}
             onStateFilterChange={onStateFilterChange}
             devices={availableDevices}
+            allDevices={discoveredDevices}
+            hiddenNodeIds={hiddenNodeIds}
+            onToggleDeviceHidden={onToggleDeviceHidden}
+            onShowAllDevices={onShowAllDevices}
             groupedByDevice={groupedByDevice}
             deviceFilter={deviceFilter}
             onDeviceFilterChange={onDeviceFilterChange}
@@ -578,6 +710,10 @@ export function ChannelSidebar({
         onClearStateFilter={() => onStateFilterChange("all")}
         deviceFilter={deviceFilter}
         devices={availableDevices}
+        allDevices={discoveredDevices}
+        hiddenNodeIds={hiddenNodeIds}
+        onToggleDeviceHidden={onToggleDeviceHidden}
+        onShowAllDevices={onShowAllDevices}
         groupedByDevice={groupedByDevice}
         onClearDeviceFilter={onDeviceFilterChange ? () => onDeviceFilterChange("all") : undefined}
         onOpenSearch={() => setSearchOpen(true)}
@@ -588,8 +724,25 @@ export function ChannelSidebar({
       />
 
       <div className="cxc-sidebar-list" data-channel-connection-list="true">
-        {groupedByDevice && deviceGroups
-          ? deviceGroups.length === 0
+        {allDevicesHidden
+          ? (
+            <div className="cxc-sidebar-empty" role="status" data-channel-all-devices-hidden="true">
+              <p className="cxc-sidebar-empty-title">{copy(locale, "device.all-hidden")}</p>
+              {onShowAllDevices
+                ? (
+                  <Button
+                    variant="secondary"
+                    data-channel-show-all-devices="true"
+                    onClick={onShowAllDevices}
+                  >
+                    {copy(locale, "device.show-all")}
+                  </Button>
+                )
+                : null}
+            </div>
+          )
+          : resolvedTreeDepth === 3 && effectiveTreeGroups
+          ? effectiveTreeGroups.length === 0
             ? (
               <div className="cxc-sidebar-empty" role="status">
                 <p className="cxc-sidebar-empty-title">{copy(locale, "empty.search")}</p>
@@ -598,8 +751,8 @@ export function ChannelSidebar({
                   : null}
               </div>
             )
-            : renderTreeContainer(deviceGroups.map(renderDeviceGroup))
-          : accounts.length === 0
+            : renderTreeContainer(effectiveTreeGroups.map(renderDeviceGroup))
+          : effectiveFlatBots.length === 0
           ? (
             <div className="cxc-sidebar-empty" role="status">
               <p className="cxc-sidebar-empty-title">
@@ -612,8 +765,22 @@ export function ChannelSidebar({
                 : null}
             </div>
           )
-          : renderTreeContainer(accounts.map(account => renderConnectionLeaf(account, undefined)))}
+          : resolvedTreeDepth === 1
+          ? renderTreeContainer(renderBotChildren(effectiveFlatBots[0]!, undefined, localDeviceNode))
+          : renderTreeContainer(effectiveFlatBots.map(botNode => renderBotGroup(botNode, undefined, localDeviceNode)))}
       </div>
+
+      {onHideDevice
+        ? (
+          <DeviceFolderContextMenu
+            menu={deviceContextMenu}
+            locale={locale}
+            onClose={() => setDeviceContextMenu(undefined)}
+            onHideDevice={onHideDevice}
+            onCreateOnDevice={onCreate}
+          />
+        )
+        : null}
     </aside>
   );
 }

@@ -11,18 +11,28 @@ import {
 } from "../channel-chat-api.js";
 import { resolveIconButton } from "../host-workspace.js";
 import { copy, type CopyKey } from "../locales.js";
+import type { MeshChannelNode } from "../mesh-channels.js";
 import { channelPlatformIcon } from "../platform-icons.js";
 import { ChannelChatContextMenu, type ChannelChatContextMenuState } from "./channel-chat-context-menu.js";
-import { DetailLeadingNavButton } from "./detail-header.js";
+import { DetailAccountAvatar, DetailDeviceIndicator, DetailLeadingNavButton } from "./detail-header.js";
+
+export type ChannelChatEmptyStateKind =
+  | "offline"
+  | "unsupported"
+  | "loading"
+  | "failed"
+  | "empty"
+  | "select";
 
 export interface ChannelChatStreamProps {
   readonly locale: string;
+  readonly node: Pick<MeshChannelNode, "nodeId" | "isSelf" | "displayName" | "online">;
+  readonly groupedByDevice: boolean;
   readonly account: ChannelManagerAccountV4;
   readonly botDisplayName: string;
-  readonly nodeId: string;
-  readonly isRemoteNode: boolean;
   readonly selfNodeId?: string | undefined;
   readonly conversation: MeshChannelConversationItem | undefined;
+  readonly emptyStateKind?: ChannelChatEmptyStateKind | undefined;
   readonly messages: readonly MeshChannelMessageItem[];
   readonly bindings: readonly MeshChannelBindingItem[];
   readonly loading: boolean;
@@ -32,13 +42,12 @@ export interface ChannelChatStreamProps {
   readonly sendEnabled: boolean;
   readonly sendDisabledReason?: CopyKey | undefined;
   readonly sending: boolean;
-  readonly showConversationListToggle: boolean;
   readonly narrow: boolean;
   readonly listCollapsed: boolean;
-  readonly onToggleConversationList: () => void;
   readonly onReturnToList: () => void;
   readonly onExpandList: () => void;
   readonly onOpenSettings: () => void;
+  readonly onRetryConversations?: (() => void) | undefined;
   readonly onRetryLoad: () => void;
   readonly onLoadEarlier: () => void;
   readonly onSendMessage: (text: string, replyToMessageId?: string) => Promise<boolean>;
@@ -111,7 +120,7 @@ function BotIdentityMiniAvatar({ account }: { readonly account: ChannelManagerAc
 
 export function ConversationAvatar({
   conversation,
-  size = 32,
+  size = 28,
 }: {
   readonly conversation: Pick<MeshChannelConversationItem, "kind" | "avatar" | "avatarUrl" | "title">;
   readonly size?: 28 | 32;
@@ -120,7 +129,7 @@ export function ConversationAvatar({
   const src = conversation.avatar
     ? rasterDataUrl(conversation.avatar.mediaType, conversation.avatar.data)
     : conversation.avatarUrl;
-  const iconName = conversation.kind === "direct" ? "account" : "host:hierarchy";
+  const iconName = conversation.kind === "direct" ? "account" : "host:chat";
   return (
     <span
       className="cxc-chat-conv-avatar"
@@ -145,12 +154,13 @@ export function ConversationAvatar({
 
 export function ChannelChatStream({
   locale,
+  node,
+  groupedByDevice,
   account,
   botDisplayName,
-  nodeId,
-  isRemoteNode,
   selfNodeId,
   conversation,
+  emptyStateKind = "select",
   messages,
   bindings,
   loading,
@@ -160,13 +170,12 @@ export function ChannelChatStream({
   sendEnabled,
   sendDisabledReason,
   sending,
-  showConversationListToggle,
   narrow,
   listCollapsed,
-  onToggleConversationList,
   onReturnToList,
   onExpandList,
   onOpenSettings,
+  onRetryConversations,
   onRetryLoad,
   onLoadEarlier,
   onSendMessage,
@@ -184,6 +193,8 @@ export function ChannelChatStream({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lastConversationRef = useRef<string | undefined>(undefined);
   const lastMessageIdRef = useRef<string | undefined>(undefined);
+  const nodeId = node.nodeId;
+  const isRemoteNode = !node.isSelf;
 
   // Clear reply target when switching conversations.
   useEffect(() => {
@@ -276,7 +287,6 @@ export function ChannelChatStream({
     if (textareaRef.current) textareaRef.current.style.height = "";
     const ok = await onSendMessage(trimmed, replyId);
     if (!ok) {
-      // Keep draft cleared since the failed optimistic message appears inline in the stream with Retry.
       textareaRef.current?.focus();
     }
   };
@@ -313,32 +323,7 @@ export function ChannelChatStream({
       </button>
     );
 
-  const listToggleLabel = copy(locale, narrow ? "chat.conversations.back" : "chat.conversations.toggle");
-  const listToggleButton = showConversationListToggle
-    ? HostIconButton
-      ? (
-        <HostIconButton
-          icon={<Icon name={narrow ? "host:back" : "host:sidebar-expand"} className="cxc-toolbar-icon" />}
-          label={listToggleLabel}
-          data-channel-chat-list-toggle="true"
-          onClick={onToggleConversationList}
-        />
-      )
-      : (
-        <button
-          type="button"
-          className="cxc-detail-icon-btn"
-          aria-label={listToggleLabel}
-          title={listToggleLabel}
-          data-channel-chat-list-toggle="true"
-          onClick={onToggleConversationList}
-        >
-          <Icon name={narrow ? "host:back" : "host:sidebar-expand"} className="cxc-toolbar-icon" />
-        </button>
-      )
-    : null;
-
-  const leadingNav = !showConversationListToggle && (narrow || listCollapsed)
+  const leadingNav = narrow || listCollapsed
     ? (
       <DetailLeadingNavButton
         locale={locale}
@@ -353,6 +338,67 @@ export function ChannelChatStream({
   const activeBindings = bindings.filter(binding => binding.state !== "archived").slice(0, 3);
   const canSendNow = sendEnabled && !sending && draft.trim().length > 0 && conversation !== undefined;
 
+  const renderEmptyStage = () => {
+    if (emptyStateKind === "offline") {
+      return (
+        <div className="cxc-chat-empty-stage">
+          <EmptyState
+            title={copy(locale, "device.offline")}
+            description={copy(locale, "chat.conversations.offline")}
+          />
+        </div>
+      );
+    }
+    if (emptyStateKind === "unsupported") {
+      return (
+        <div className="cxc-chat-empty-stage" data-channel-chat-upgrade="true">
+          <EmptyState
+            title={copy(locale, "chat.conversations.upgrade")}
+            action={
+              <Button variant="secondary" onClick={onOpenSettings}>
+                {copy(locale, "chat.open-settings")}
+              </Button>
+            }
+          />
+        </div>
+      );
+    }
+    if (emptyStateKind === "loading") {
+      return (
+        <div className="cxc-chat-empty-stage" aria-busy="true">
+          <EmptyState title={copy(locale, "conversation.loading")} />
+        </div>
+      );
+    }
+    if (emptyStateKind === "failed") {
+      return (
+        <div className="cxc-chat-empty-stage">
+          <EmptyState
+            title={copy(locale, "conversation.failed")}
+            action={onRetryConversations
+              ? <Button onClick={onRetryConversations}>{copy(locale, "configuration.retry")}</Button>
+              : undefined}
+          />
+        </div>
+      );
+    }
+    if (emptyStateKind === "empty") {
+      return (
+        <div className="cxc-chat-empty-stage">
+          <EmptyState
+            title={copy(locale, "chat.conversations.empty")}
+            description={copy(locale, "chat.conversations.empty.description")}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="cxc-chat-empty-stage">
+        <EmptyState title={copy(locale, "chat.select-prompt")} />
+      </div>
+    );
+  };
+
   return (
     <section
       className="cxc-chat-stage"
@@ -362,7 +408,7 @@ export function ChannelChatStream({
     >
       <header className="cxc-detail-header cxc-chat-header" data-channel-chat-header="true">
         <div className="cxc-detail-header-leading cxc-chat-header-leading">
-          {listToggleButton ?? leadingNav}
+          {leadingNav}
           {conversation
             ? (
               <>
@@ -430,17 +476,21 @@ export function ChannelChatStream({
                   : null}
               </>
             )
-            : <h2 className="cxc-detail-title">{botDisplayName}</h2>}
+            : (
+              <>
+                <DetailAccountAvatar account={account} locale={locale} />
+                <div className="cxc-detail-header-identity">
+                  <h2 className="cxc-detail-title">{botDisplayName}</h2>
+                  {groupedByDevice ? <DetailDeviceIndicator node={node} locale={locale} /> : null}
+                </div>
+              </>
+            )}
         </div>
         <div className="cxc-detail-header-actions">{settingsButton}</div>
       </header>
 
       {!conversation
-        ? (
-          <div className="cxc-chat-empty-stage">
-            <EmptyState title={copy(locale, "chat.select-prompt")} />
-          </div>
-        )
+        ? renderEmptyStage()
         : (
           <>
             <div

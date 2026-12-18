@@ -331,6 +331,11 @@ test("workspace selection storage persists and safely ignores malformed entries"
   assert.deepEqual(workspaceModel.readCollapsedDevices(storage), { "node-a": true });
   map.set("cordisx.channel.workspace.collapsed-devices/v1", "{bad");
   assert.deepEqual(workspaceModel.readCollapsedDevices(storage), {});
+
+  workspaceModel.writeHiddenNodeIds(["node-a", "node-b", "node-a", " "], storage);
+  assert.deepEqual(workspaceModel.readHiddenNodeIds(storage), ["node-a", "node-b"]);
+  map.set(workspaceModel.HIDDEN_NODES_STORAGE_KEY, "{bad");
+  assert.deepEqual(workspaceModel.readHiddenNodeIds(storage), []);
 });
 
 test("createChannelHeaderBridge binds toggle-search and openCreate dynamically and disposes cleanly", () => {
@@ -373,7 +378,7 @@ test("createChannelHeaderBridge binds toggle-search and openCreate dynamically a
   bridge.dispose();
 });
 
-test("ChannelList renders IM-first chat workspace by default for configured bots, with Host WorkspaceColumns, collapsed search, and single-line tree leaves", () => {
+test("ChannelList renders full-width 2-column IM-first chat workspace (no middle column), 2-level tree for multi-bot single device, and 1-level flattened tree for single-bot single device", () => {
   globalThis.__channelEnableWorkspaceColumns = true;
   try {
     const manager = createManager();
@@ -381,14 +386,17 @@ test("ChannelList renders IM-first chat workspace by default for configured bots
     assert.match(html, /data-channel-page="workspace"/);
     assert.match(html, /data-host-workspace-columns="true"/);
     assert.match(html, /data-channel-sidebar="true"/);
+    assert.match(html, /data-channel-tree-depth="2"/);
     assert.match(html, /data-channel-detail-pane="conn-feishu-1"/);
     assert.match(html, /data-channel-pane-mode="chat"/);
-    assert.match(html, /data-channel-chat-conversations="true"/);
+    assert.doesNotMatch(html, /data-channel-chat-conversations="true"/);
     assert.match(html, /data-channel-chat-stage="true"/);
     assert.match(html, /data-channel-open-settings="true"/);
-    assert.match(html, /data-selected="true" data-connection-token="conn-feishu-1"/);
+    assert.match(html, /data-channel-bot-group="true"[^>]*data-connection-token="conn-feishu-1"/);
+    assert.match(html, /data-channel-bot-settings="conn-feishu-1"/);
+    assert.match(html, /aria-label="分组操作"/);
     assert.match(html, /CordisX Channel 联调/);
-    // Full platform + state is provided in the compact leaf tooltip (no bloated 2-line card subtitle).
+    // Full platform + state is provided in the compact bot tooltip (no bloated 2-line card subtitle).
     assert.match(html, /title="CordisX Channel 联调 · 飞书 · 已连接"/);
     assert.doesNotMatch(html, /cxc-connection-summary/);
     // Search/filter drawer is collapsed by default (opened via header search icon).
@@ -398,6 +406,22 @@ test("ChannelList renders IM-first chat workspace by default for configured bots
     assert.doesNotMatch(html, /data-icon="refresh"/);
     // When WorkspaceColumns hosts the header, no duplicate inline sidebar header is rendered.
     assert.doesNotMatch(html, /cxc-sidebar-header"/);
+
+    // Single-device, single-bot flattens to 1-level sidebar tree while retaining right-pane settings gear.
+    const singleBotHtml = renderToStaticMarkup(
+      createElement(ChannelList, basePageProps(createManager([sampleAccounts[0]]))),
+    );
+    assert.match(singleBotHtml, /data-channel-tree-depth="1"/);
+    assert.doesNotMatch(singleBotHtml, /data-device-group=/);
+    assert.doesNotMatch(singleBotHtml, /data-channel-bot-group="true"/);
+    assert.match(singleBotHtml, /data-channel-open-settings="true"/);
+
+    // Single incomplete bot still auto-opens Settings cleanly.
+    const singleIncompleteHtml = renderToStaticMarkup(
+      createElement(ChannelList, basePageProps(createManager([sampleAccounts[1]]))),
+    );
+    assert.match(singleIncompleteHtml, /data-channel-tree-depth="1"/);
+    assert.match(singleIncompleteHtml, /data-channel-pane-mode="settings"/);
   } finally {
     delete globalThis.__channelEnableWorkspaceColumns;
   }
@@ -420,7 +444,7 @@ test("ChannelList auto-falls back to Settings mode for incomplete and tenant-pen
     assert.match(incompleteHtml, /data-channel-action="connection\.enable"/);
     const header = extractDetailHeader(incompleteHtml);
     const body = extractDetailBody(incompleteHtml);
-    assert.match(header, /data-channel-form-action="reset"[^>]*>.*撤销修改/);
+    assert.match(header, /aria-label="撤销修改"[^>]*data-channel-form-action="reset"/);
     assert.match(header, /data-channel-form-action="save"[^>]*>.*保存/);
     assert.doesNotMatch(body, /cxc-channel-actions/);
 
@@ -492,7 +516,8 @@ test("ChannelList opens chat mode for ready bots even in configurationOnly/snaps
       createElement(ChannelList, basePageProps(configManager, { configurationOnly: true })),
     );
     assert.match(readyConfigHtml, /data-channel-pane-mode="chat"/);
-    assert.match(readyConfigHtml, /data-channel-chat-conversations="true"/);
+    assert.doesNotMatch(readyConfigHtml, /data-channel-chat-conversations="true"/);
+    assert.match(readyConfigHtml, /data-channel-chat-stage="true"/);
     assert.match(readyConfigHtml, /data-channel-open-settings="true"/);
 
     const incompleteConfigHtml = renderToStaticMarkup(
@@ -666,9 +691,9 @@ test("ChannelDetailPane uses icon-only status/device indicators with tooltips, p
   const header = extractDetailHeader(configHtml);
   const body = extractDetailBody(configHtml);
 
-  // Back-to-chat button appears when entering Settings from Chat mode.
-  assert.match(header, /data-channel-back-to-chat="true"/);
-  assert.match(header, /返回聊天/);
+  // Icon-only back-to-chat button with tooltip appears when entering Settings from Chat mode.
+  assert.match(header, /aria-label="返回聊天"[^>]*data-channel-back-to-chat="true"/);
+  assert.match(header, /data-icon="host:back"/);
 
   // Icon-only status + platform + local device indicators with accessible tooltips.
   assert.match(header, /data-channel-status-indicator="true"/);
@@ -691,13 +716,13 @@ test("ChannelDetailPane uses icon-only status/device indicators with tooltips, p
   assert.doesNotMatch(headerVisibleText, /飞书/);
   assert.doesNotMatch(headerVisibleText, /已连接/);
 
-  // Undo & Save live in the top-right header action bar; no bottom footer bar in body.
+  // Icon-only secondary actions (Disable / Undo) + icon-and-text primary Save CTA in header; no bottom footer.
   assert.match(header, /data-channel-detail-actions="true"/);
-  assert.match(header, /data-channel-action="connection\.disable"/);
-  assert.match(header, /data-channel-form-action="reset"/);
-  assert.match(header, /撤销修改/);
-  assert.match(header, /data-channel-form-action="save"/);
-  assert.match(header, /保存/);
+  assert.match(header, /aria-label="停用"[^>]*data-channel-action="connection\.disable"/);
+  assert.match(header, /data-action-glyph="power"/);
+  assert.match(header, /aria-label="撤销修改"[^>]*data-channel-form-action="reset"/);
+  assert.match(header, /data-icon="reset"/);
+  assert.match(header, /data-channel-form-action="save"[^>]*>.*data-icon="host:save".*保存/);
   assert.doesNotMatch(body, /cxc-channel-actions/);
 
   // Zero manual refresh buttons across configuration, runtime, logs, and sessions tabs.
