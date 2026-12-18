@@ -19,6 +19,12 @@ export interface MeshChannelAccount extends ChannelManagerAccountV4 {
   readonly tenantId?: string;
 }
 
+export interface MeshChannelPeerSummary {
+  readonly nodeId: string;
+  readonly displayName: string;
+  readonly online: boolean;
+}
+
 export interface MeshChannelNode {
   readonly nodeId: string;
   readonly displayName: string;
@@ -29,12 +35,15 @@ export interface MeshChannelNode {
   readonly accounts: readonly MeshChannelAccount[];
   readonly error?: string;
   readonly remoteWritable?: boolean;
+  readonly loading?: boolean;
 }
 
 export interface MeshChannelsOverview {
   readonly selfNodeId: string;
   readonly nodes: readonly MeshChannelNode[];
   readonly supportsRemoteApi: boolean;
+  readonly partial?: boolean;
+  readonly peers?: readonly MeshChannelPeerSummary[];
 }
 
 export interface MeshRemoteActionResult {
@@ -176,6 +185,15 @@ function normalizeNode(raw: unknown, supportsRemoteApi: boolean): MeshChannelNod
   };
 }
 
+function normalizePeerSummary(raw: unknown): MeshChannelPeerSummary | undefined {
+  const record = asRecord(raw);
+  const nodeId = asString(record?.nodeId);
+  if (!nodeId) return undefined;
+  const displayName = asString(record?.displayName) ?? asString(record?.hostname) ?? nodeId;
+  const online = record?.online === true || record?.status === "online";
+  return { nodeId, displayName, online };
+}
+
 export function parseMeshChannelsOverview(
   payload: unknown,
   supportsRemoteApi = true,
@@ -187,10 +205,20 @@ export function parseMeshChannelsOverview(
   const nodes = rawNodes
     .map(item => normalizeNode(item, supportsRemoteApi))
     .filter((item): item is MeshChannelNode => item !== undefined);
-  if (nodes.length === 0) return undefined;
+  const peers = Array.isArray(record.peers)
+    ? record.peers.map(normalizePeerSummary).filter((item): item is MeshChannelPeerSummary => item !== undefined)
+    : undefined;
+  if (nodes.length === 0 && (!peers || peers.length === 0)) return undefined;
   const selfNode = nodes.find(node => node.isSelf);
-  const selfNodeId = asString(record.selfNodeId) ?? selfNode?.nodeId ?? nodes[0]!.nodeId;
-  return { selfNodeId, nodes, supportsRemoteApi };
+  const selfNodeId = asString(record.selfNodeId) ?? selfNode?.nodeId ?? nodes[0]?.nodeId ?? "local";
+  const partial = record.partial === true;
+  return {
+    selfNodeId,
+    nodes,
+    supportsRemoteApi,
+    ...(partial ? { partial: true } : {}),
+    ...(peers === undefined ? {} : { peers }),
+  };
 }
 
 export function formatDeviceGroupLabel(node: Pick<MeshChannelNode, "isSelf" | "displayName">, locale: string): string {
@@ -483,9 +511,266 @@ export async function queryRemoteChannelLogs(
   };
 }
 
+const MESH_OVERVIEW_CACHE_KEY = "cordisx.channel.meshOverview.v1";
+let memoryMeshOverviewCache: MeshChannelsOverview | undefined;
+
+function stripForCache(overview: MeshChannelsOverview): MeshChannelsOverview {
+  return {
+    selfNodeId: overview.selfNodeId,
+    supportsRemoteApi: overview.supportsRemoteApi,
+    nodes: overview.nodes.map(node => ({
+      nodeId: node.nodeId,
+      displayName: node.displayName,
+      isSelf: node.isSelf,
+      online: node.online,
+      revision: node.revision,
+      availableOperations: [...node.availableOperations],
+      accounts: node.accounts.map(account => ({
+        connectionToken: account.connectionToken,
+        adapterKind: account.adapterKind,
+        connectionState: account.connectionState,
+        configurationState: account.configurationState,
+        implementationStatus: account.implementationStatus,
+        generation: account.generation,
+        lastGoodRevision: account.lastGoodRevision,
+        inbound: { ...account.inbound },
+        outbound: { ...account.outbound },
+        availableOperations: [...account.availableOperations],
+        ...(account.displayName === undefined ? {} : { displayName: account.displayName }),
+        ...(account.accountName === undefined ? {} : { accountName: account.accountName }),
+        ...(account.accountAvatar === undefined ? {} : { accountAvatar: account.accountAvatar }),
+        ...(account.cursorUpdatedAt === undefined ? {} : { cursorUpdatedAt: account.cursorUpdatedAt }),
+        ...(account.lastErrorCode === undefined ? {} : { lastErrorCode: account.lastErrorCode }),
+        ...(account.selectors === undefined ? {} : { selectors: [...account.selectors] }),
+        ...(account.appId === undefined ? {} : { appId: account.appId }),
+        ...(account.tenantId === undefined ? {} : { tenantId: account.tenantId }),
+      })),
+      ...(node.error === undefined ? {} : { error: node.error }),
+      ...(node.remoteWritable === undefined ? {} : { remoteWritable: node.remoteWritable }),
+    })),
+  };
+}
+
+/** Read cached Mesh overview from memory or sessionStorage (zero secrets persisted). */
+export function readCachedMeshChannelsOverview(): MeshChannelsOverview | undefined {
+  if (memoryMeshOverviewCache !== undefined) return memoryMeshOverviewCache;
+  if (typeof sessionStorage === "undefined") return undefined;
+  try {
+    const raw = sessionStorage.getItem(MESH_OVERVIEW_CACHE_KEY);
+    if (!raw) return undefined;
+    const parsed = parseMeshChannelsOverview(JSON.parse(raw), true);
+    if (!parsed) return undefined;
+    memoryMeshOverviewCache = parsed;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeCachedMeshChannelsOverview(overview: MeshChannelsOverview): void {
+  const safe = stripForCache(overview);
+  memoryMeshOverviewCache = safe;
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    sessionStorage.setItem(MESH_OVERVIEW_CACHE_KEY, JSON.stringify({ ok: true, ...safe }));
+  } catch {
+    // Ignore storage quota or private-browsing failures.
+  }
+}
+
+export function clearCachedMeshChannelsOverview(): void {
+  memoryMeshOverviewCache = undefined;
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    sessionStorage.removeItem(MESH_OVERVIEW_CACHE_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+export interface ProgressiveMeshOverviewOptions {
+  readonly initialOverview?: MeshChannelsOverview | undefined;
+  readonly onUpdate?: ((overview: MeshChannelsOverview) => void) | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly fetchFn?: typeof fetch | undefined;
+}
+
+function mergeNodeIntoOverview(
+  current: MeshChannelsOverview,
+  nextNode: MeshChannelNode,
+): MeshChannelsOverview {
+  const idx = current.nodes.findIndex(node => node.nodeId === nextNode.nodeId);
+  const nextNodes = idx >= 0
+    ? current.nodes.map((node, index) => (index === idx ? nextNode : node))
+    : [...current.nodes, nextNode];
+  return { ...current, nodes: nextNodes };
+}
+
 /**
- * SWR-style Mesh device overview hook: revalidates on mount, window focus,
- * visibility change, post-mutation, and a gentle background interval while visible.
+ * Progressive local-first Mesh overview loader:
+ * 1. Requests `?nodeId=self` first (~5ms) and immediately commits `selfNode` + peer placeholders
+ *    (preserving cached peer accounts when warm) so local chat & sidebar render instantly.
+ * 2. Fans out `?nodeId=<peerId>` in parallel for each online peer, merging each peer the moment it settles.
+ * 3. Falls back seamlessly when an older Host ignores `?nodeId=self` (returns `partial !== true`) or lacks `/overview`.
+ */
+export async function fetchProgressiveMeshChannelsOverview(
+  options: ProgressiveMeshOverviewOptions = {},
+): Promise<MeshChannelsOverview | undefined> {
+  const fetchFn = options.fetchFn
+    ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined);
+  if (!fetchFn) return undefined;
+  const { signal, onUpdate, initialOverview } = options;
+
+  try {
+    const selfRes = await fetchFn("/api/mesh/channels/overview?nodeId=self", {
+      method: "GET",
+      credentials: "same-origin",
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (signal?.aborted) return undefined;
+
+    if (selfRes.status === 404 || selfRes.status === 405 || selfRes.status === 501) {
+      const nodesRes = await fetchFn("/api/mesh/nodes", {
+        method: "GET",
+        credentials: "same-origin",
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (signal?.aborted || !nodesRes.ok) return undefined;
+      const legacy = parseMeshChannelsOverview(await nodesRes.json(), false);
+      if (legacy) onUpdate?.(legacy);
+      return legacy;
+    }
+
+    if (!selfRes.ok) return undefined;
+    const parsedSelf = parseMeshChannelsOverview(await selfRes.json(), true);
+    if (!parsedSelf) return undefined;
+
+    // Older Host that ignored `?nodeId=self` and returned the full overview directly.
+    if (!parsedSelf.partial || parsedSelf.peers === undefined) {
+      const full: MeshChannelsOverview = {
+        selfNodeId: parsedSelf.selfNodeId,
+        nodes: parsedSelf.nodes,
+        supportsRemoteApi: parsedSelf.supportsRemoteApi,
+      };
+      onUpdate?.(full);
+      return full;
+    }
+
+    const cachedById = new Map((initialOverview?.nodes ?? []).map(node => [node.nodeId, node]));
+    const peerList = parsedSelf.peers.filter(peer => peer.nodeId !== parsedSelf.selfNodeId);
+    const initialNodes: MeshChannelNode[] = [...parsedSelf.nodes];
+    for (const peer of peerList) {
+      if (initialNodes.some(node => node.nodeId === peer.nodeId)) continue;
+      if (!peer.online) {
+        initialNodes.push({
+          nodeId: peer.nodeId,
+          displayName: peer.displayName,
+          isSelf: false,
+          online: false,
+          revision: 0,
+          availableOperations: [],
+          accounts: [],
+          remoteWritable: false,
+          error: "NODE_OFFLINE",
+        });
+        continue;
+      }
+      const cached = cachedById.get(peer.nodeId);
+      if (cached && !cached.isSelf && cached.accounts.length > 0) {
+        initialNodes.push({
+          ...cached,
+          displayName: peer.displayName,
+          online: true,
+          remoteWritable: true,
+        });
+      } else {
+        initialNodes.push({
+          nodeId: peer.nodeId,
+          displayName: peer.displayName,
+          isSelf: false,
+          online: true,
+          revision: 0,
+          availableOperations: [],
+          accounts: [],
+          remoteWritable: true,
+          loading: true,
+        });
+      }
+    }
+
+    let current: MeshChannelsOverview = {
+      selfNodeId: parsedSelf.selfNodeId,
+      nodes: initialNodes,
+      supportsRemoteApi: true,
+    };
+    onUpdate?.(current);
+
+    const onlinePeers = peerList.filter(peer => peer.online);
+    if (onlinePeers.length === 0) return current;
+
+    await Promise.all(onlinePeers.map(async peer => {
+      try {
+        const peerRes = await fetchFn(
+          `/api/mesh/channels/overview?nodeId=${encodeURIComponent(peer.nodeId)}`,
+          {
+            method: "GET",
+            credentials: "same-origin",
+            ...(signal === undefined ? {} : { signal }),
+          },
+        );
+        if (signal?.aborted) return;
+        if (!peerRes.ok) {
+          const cached = cachedById.get(peer.nodeId);
+          current = mergeNodeIntoOverview(current, {
+            nodeId: peer.nodeId,
+            displayName: peer.displayName,
+            isSelf: false,
+            online: true,
+            revision: cached?.revision ?? 0,
+            availableOperations: cached?.availableOperations ?? [],
+            accounts: cached?.accounts ?? [],
+            remoteWritable: true,
+            ...(cached && cached.accounts.length > 0 ? {} : { error: "PEER_UNREACHABLE" }),
+          });
+          onUpdate?.(current);
+          return;
+        }
+        const parsedPeer = parseMeshChannelsOverview(await peerRes.json(), true);
+        if (signal?.aborted) return;
+        const resolved = parsedPeer?.nodes.find(node => node.nodeId === peer.nodeId) ?? parsedPeer?.nodes[0];
+        if (resolved) {
+          current = mergeNodeIntoOverview(current, resolved);
+          onUpdate?.(current);
+        }
+      } catch {
+        if (signal?.aborted) return;
+        const cached = cachedById.get(peer.nodeId);
+        current = mergeNodeIntoOverview(current, {
+          nodeId: peer.nodeId,
+          displayName: peer.displayName,
+          isSelf: false,
+          online: true,
+          revision: cached?.revision ?? 0,
+          availableOperations: cached?.availableOperations ?? [],
+          accounts: cached?.accounts ?? [],
+          remoteWritable: true,
+          ...(cached && cached.accounts.length > 0 ? {} : { error: "PEER_UNREACHABLE" }),
+        });
+        onUpdate?.(current);
+      }
+    }));
+
+    return current;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * SWR-style progressive Mesh device overview hook:
+ * - Restores cached overview at 0ms when revisiting Channels.
+ * - Loads local node first (~5ms) then merges each online remote peer in parallel as it responds.
+ * - Revalidates automatically on focus, visibility change, post-mutation, and background interval.
  */
 export function useMeshChannelOverview(
   enabled: boolean,
@@ -495,10 +780,13 @@ export function useMeshChannelOverview(
   readonly loading: boolean;
   readonly refresh: () => void;
 } {
-  const [overview, setOverview] = useState<MeshChannelsOverview | undefined>(undefined);
-  const [loaded, setLoaded] = useState<boolean>(!enabled);
+  const initialCached = enabled ? readCachedMeshChannelsOverview() : undefined;
+  const [overview, setOverview] = useState<MeshChannelsOverview | undefined>(() => initialCached);
+  const [loaded, setLoaded] = useState<boolean>(() => !enabled || initialCached !== undefined);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const requestRef = useRef<AbortController | undefined>(undefined);
+  const overviewRef = useRef<MeshChannelsOverview | undefined>(overview);
+  overviewRef.current = overview;
 
   const fetchOverview = useCallback((markRefreshing: boolean) => {
     if (!enabled) return;
@@ -506,9 +794,19 @@ export function useMeshChannelOverview(
     const controller = new AbortController();
     requestRef.current = controller;
     if (markRefreshing) setRefreshing(true);
-    void fetchMeshChannelsOverview(controller.signal).then(next => {
+    void fetchProgressiveMeshChannelsOverview({
+      initialOverview: overviewRef.current,
+      signal: controller.signal,
+      onUpdate: next => {
+        if (controller.signal.aborted) return;
+        overviewRef.current = next;
+        setOverview(next);
+        setLoaded(true);
+        setRefreshing(false);
+        writeCachedMeshChannelsOverview(next);
+      },
+    }).then(() => {
       if (controller.signal.aborted) return;
-      if (next !== undefined) setOverview(next);
       setLoaded(true);
       setRefreshing(false);
     });

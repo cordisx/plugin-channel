@@ -8,17 +8,20 @@ import {
   type MeshChannelConversationItem,
   type MeshChannelMessageItem,
 } from "../channel-chat-api.js";
+import {
+  type ChannelChatCapabilities,
+  type ChannelMessageAttachmentInput,
+  type ChannelPendingAttachment,
+  encodeAttachmentFile,
+  groupConsecutiveMessages,
+} from "../channel-chat-features.js";
 import { resolveIconButton } from "../host-workspace.js";
 import { copy, type CopyKey } from "../locales.js";
 import type { MeshChannelNode } from "../mesh-channels.js";
 import { ChannelChatComposer } from "./channel-chat-composer.js";
 import { ChannelChatContextMenu, type ChannelChatContextMenuState } from "./channel-chat-context-menu.js";
-import { ChannelChatMessageRow, type ChannelMessageSourceLink } from "./channel-chat-message.js";
-import { ChannelChatTimeline } from "./channel-chat-timeline.js";
+import { ChannelChatMessageGroup, type ChannelMessageSourceLink } from "./channel-chat-message.js";
 import { DetailAccountAvatar, DetailDeviceIndicator, DetailLeadingNavButton } from "./detail-header.js";
-
-const JUMP_LOCK_MS = 700;
-const HIGHLIGHT_MS = 1_800;
 
 export type ChannelChatEmptyStateKind =
   | "offline"
@@ -38,6 +41,7 @@ export interface ChannelChatStreamProps {
   readonly conversation: MeshChannelConversationItem | undefined;
   readonly emptyStateKind?: ChannelChatEmptyStateKind | undefined;
   readonly messages: readonly MeshChannelMessageItem[];
+  readonly capabilities?: ChannelChatCapabilities | undefined;
   readonly bindings: readonly MeshChannelBindingItem[];
   readonly loading: boolean;
   readonly loadingEarlier: boolean;
@@ -56,7 +60,15 @@ export interface ChannelChatStreamProps {
   readonly onRetryConversations?: (() => void) | undefined;
   readonly onRetryLoad: () => void;
   readonly onLoadEarlier: () => void;
-  readonly onSendMessage: (text: string, replyToMessageId?: string) => Promise<boolean>;
+  readonly onSendMessage: (
+    text: string,
+    replyToMessageId?: string,
+    attachments?: readonly ChannelMessageAttachmentInput[],
+  ) => Promise<boolean>;
+  readonly onToggleReaction?:
+    | ((message: MeshChannelMessageItem, emojiType: string, existingSelfReactionId?: string) => void)
+    | undefined;
+  readonly onAttachmentError?: ((message: string) => void) | undefined;
   readonly onRetrySend: (message: MeshChannelMessageItem) => void;
   readonly onDismissFailed: (messageId: string) => void;
   readonly onOpenSession: (deepLinkUrl: string | undefined, bindingToken: string | undefined) => void;
@@ -71,6 +83,26 @@ function rasterDataUrl(mediaType: string, data: string): string {
 
 function isModifiedLinkClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
+}
+
+function hasActiveTextSelection(): boolean {
+  if (typeof window === "undefined" || typeof window.getSelection !== "function") return false;
+  const selectedText = window.getSelection()?.toString().trim() ?? "";
+  return selectedText.length > 0;
+}
+
+function isInsideSourceLink(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const closest = Reflect.get(target, "closest");
+  if (typeof closest !== "function") return false;
+  return Boolean((closest as (selector: string) => Element | null).call(target, "[data-channel-source-link]"));
+}
+
+function revokeAttachmentPreviews(items: readonly ChannelPendingAttachment[]): void {
+  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  for (const item of items) {
+    if (item.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewUrl);
+  }
 }
 
 export function ConversationAvatar({
@@ -107,32 +139,6 @@ export function ConversationAvatar({
   );
 }
 
-/** Resolve which message ID should be highlighted as active in the left timeline rail for the current scroll geometry. */
-export function resolveActiveChannelMessageId(
-  container: Pick<
-    HTMLElement,
-    "scrollHeight" | "scrollTop" | "clientHeight" | "getBoundingClientRect" | "querySelectorAll"
-  >,
-  messages: readonly Pick<MeshChannelMessageItem, "messageId">[],
-): string | undefined {
-  if (messages.length === 0) return undefined;
-  const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 8;
-  if (nearBottom) return messages.at(-1)?.messageId;
-  const containerTop = container.getBoundingClientRect().top;
-  const nodes = Array.from(container.querySelectorAll<HTMLElement>("[data-channel-message]"));
-  let activeId = messages[0]?.messageId;
-  for (const el of nodes) {
-    const id = el.dataset.channelMessage;
-    if (!id) continue;
-    if (el.getBoundingClientRect().top - containerTop <= 72) {
-      activeId = id;
-    } else {
-      break;
-    }
-  }
-  return activeId;
-}
-
 export function ChannelChatStream({
   locale,
   node,
@@ -143,6 +149,7 @@ export function ChannelChatStream({
   conversation,
   emptyStateKind = "select",
   messages,
+  capabilities,
   bindings,
   loading,
   loadingEarlier,
@@ -162,6 +169,8 @@ export function ChannelChatStream({
   onRetryLoad,
   onLoadEarlier,
   onSendMessage,
+  onToggleReaction,
+  onAttachmentError,
   onRetrySend,
   onDismissFailed,
   onOpenSession,
@@ -171,52 +180,38 @@ export function ChannelChatStream({
 }: ChannelChatStreamProps) {
   const HostIconButton = useMemo(() => resolveIconButton(), []);
   const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<readonly ChannelPendingAttachment[]>([]);
   const [replyTo, setReplyTo] = useState<MeshChannelMessageItem | undefined>(undefined);
   const [contextMenu, setContextMenu] = useState<ChannelChatContextMenuState | undefined>(undefined);
-  const [activeMessageId, setActiveMessageId] = useState<string | undefined>(() => messages.at(-1)?.messageId);
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | undefined>(undefined);
 
   const streamRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const fallbackTextareaRef = useRef<HTMLTextAreaElement>(null);
   const lastConversationRef = useRef<string | undefined>(undefined);
   const lastMessageIdRef = useRef<string | undefined>(undefined);
-  const scrollRafRef = useRef<number | undefined>(undefined);
-  const jumpLockRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const attachmentsRef = useRef<readonly ChannelPendingAttachment[]>(attachments);
+  attachmentsRef.current = attachments;
 
   const nodeId = node.nodeId;
   const isRemoteNode = !node.isSelf;
 
-  const clearJumpLock = useCallback(() => {
-    if (jumpLockRef.current !== undefined) {
-      clearTimeout(jumpLockRef.current);
-      jumpLockRef.current = undefined;
-    }
-  }, []);
-
   useEffect(() => () => {
-    clearJumpLock();
-    if (highlightTimerRef.current !== undefined) clearTimeout(highlightTimerRef.current);
-    if (scrollRafRef.current !== undefined && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(scrollRafRef.current);
-    }
-  }, [clearJumpLock]);
+    revokeAttachmentPreviews(attachmentsRef.current);
+  }, []);
 
   useEffect(() => {
     setReplyTo(undefined);
     setContextMenu(undefined);
-    setHighlightedMessageId(undefined);
-    clearJumpLock();
-  }, [conversation?.conversationId, clearJumpLock]);
+    setAttachments(current => {
+      revokeAttachmentPreviews(current);
+      return [];
+    });
+  }, [conversation?.conversationId]);
 
   useEffect(() => {
     const el = streamRef.current;
     const latestId = messages.at(-1)?.messageId;
-    if (!el || !conversation) {
-      setActiveMessageId(latestId);
-      return;
-    }
+    if (!el || !conversation) return;
     const switched = lastConversationRef.current !== conversation.conversationId;
     const appended = latestId !== undefined && latestId !== lastMessageIdRef.current;
     lastConversationRef.current = conversation.conversationId;
@@ -227,86 +222,52 @@ export function ChannelChatStream({
       } else {
         el.scrollTop = el.scrollHeight;
       }
-      setActiveMessageId(latestId);
-    } else if (activeMessageId && !messages.some(item => item.messageId === activeMessageId)) {
-      setActiveMessageId(latestId);
     }
-  }, [conversation?.conversationId, messages, activeMessageId]);
-
-  const handleStreamScroll = useCallback(() => {
-    if (jumpLockRef.current !== undefined) return;
-    if (scrollRafRef.current !== undefined) return;
-    const measure = () => {
-      scrollRafRef.current = undefined;
-      const el = streamRef.current;
-      if (!el) return;
-      const next = resolveActiveChannelMessageId(el, messages);
-      if (next !== undefined) setActiveMessageId(next);
-    };
-    if (typeof requestAnimationFrame === "function") {
-      scrollRafRef.current = requestAnimationFrame(measure);
-    } else {
-      measure();
-    }
-  }, [messages]);
-
-  const jumpToMessage = useCallback((messageId: string) => {
-    setActiveMessageId(messageId);
-    setHighlightedMessageId(messageId);
-    if (highlightTimerRef.current !== undefined) clearTimeout(highlightTimerRef.current);
-    highlightTimerRef.current = setTimeout(() => {
-      highlightTimerRef.current = undefined;
-      setHighlightedMessageId(current => (current === messageId ? undefined : current));
-    }, HIGHLIGHT_MS);
-
-    clearJumpLock();
-    jumpLockRef.current = setTimeout(() => {
-      jumpLockRef.current = undefined;
-    }, JUMP_LOCK_MS);
-
-    const container = streamRef.current;
-    if (!container) return;
-    const targetEl = Array.from(container.querySelectorAll<HTMLElement>("[data-channel-message]"))
-      .find(el => el.dataset.channelMessage === messageId);
-    const isLast = messages.at(-1)?.messageId === messageId;
-    targetEl?.scrollIntoView?.({ behavior: "smooth", block: isLast ? "end" : "center" });
-  }, [clearJumpLock, messages]);
+  }, [conversation?.conversationId, messages]);
 
   const messageMap = useMemo(
     () => new Map(messages.map(item => [item.messageId, item])),
     [messages],
   );
 
-  const resolveMessageLink = (message: MeshChannelMessageItem): ChannelMessageSourceLink | undefined => {
-    const src = message.sourceSession;
-    if (!src) return undefined;
-    const targetNodeId = src.nodeId ?? nodeId;
-    const targetIsRemote = src.nodeId
-      ? (selfNodeId !== undefined ? src.nodeId !== selfNodeId : isRemoteNode)
-      : isRemoteNode;
-    const url = buildConversationDeepLink({
-      sessionId: src.sessionId,
-      providerId: src.providerId,
-      nodeId: targetNodeId,
-      selfNodeId,
-      isRemoteNode: targetIsRemote,
-      turnId: src.turnId,
-      messageId: src.messageId,
-    });
-    if (!url && !src.bindingToken) return undefined;
-    const title = src.title ?? message.sessionName;
-    const label = title || copy(locale, "chat.source-task");
-    const tooltip = src.origin === "cli"
-      ? formatCopy(locale, "chat.source-task.cli", { title: label })
-      : formatCopy(locale, "chat.source-task.binding", { title: label });
-    return {
-      ...(url === undefined ? {} : { url }),
-      ...(src.bindingToken === undefined ? {} : { bindingToken: src.bindingToken }),
-      label,
-      tooltip,
-      ...(src.origin === undefined ? {} : { origin: src.origin }),
-    };
-  };
+  const messageGroups = useMemo(
+    () => groupConsecutiveMessages(messages),
+    [messages],
+  );
+
+  const resolveMessageLink = useCallback(
+    (message: MeshChannelMessageItem): ChannelMessageSourceLink | undefined => {
+      const src = message.sourceSession;
+      if (!src) return undefined;
+      const targetNodeId = src.nodeId ?? nodeId;
+      const targetIsRemote = src.nodeId
+        ? (selfNodeId !== undefined ? src.nodeId !== selfNodeId : isRemoteNode)
+        : isRemoteNode;
+      const url = buildConversationDeepLink({
+        sessionId: src.sessionId,
+        providerId: src.providerId,
+        nodeId: targetNodeId,
+        selfNodeId,
+        isRemoteNode: targetIsRemote,
+        turnId: src.turnId,
+        messageId: src.messageId,
+      });
+      if (!url && !src.bindingToken) return undefined;
+      const title = src.title ?? message.sessionName;
+      const label = title || copy(locale, "chat.source-task");
+      const tooltip = src.origin === "cli"
+        ? formatCopy(locale, "chat.source-task.cli", { title: label })
+        : formatCopy(locale, "chat.source-task.binding", { title: label });
+      return {
+        ...(url === undefined ? {} : { url }),
+        ...(src.bindingToken === undefined ? {} : { bindingToken: src.bindingToken }),
+        label,
+        tooltip,
+        ...(src.origin === undefined ? {} : { origin: src.origin }),
+      };
+    },
+    [nodeId, selfNodeId, isRemoteNode, locale],
+  );
 
   const resolveBindingLink = (binding: MeshChannelBindingItem): string | undefined =>
     buildConversationDeepLink({
@@ -341,17 +302,85 @@ export function ChannelChatStream({
     }
   }, [onCopyMessage]);
 
+  const handleRemoveAttachment = (attachmentId: string) => {
+    setAttachments(current => {
+      const removed = current.filter(item => item.id === attachmentId);
+      revokeAttachmentPreviews(removed);
+      return current.filter(item => item.id !== attachmentId);
+    });
+  };
+
   const handleSubmit = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || !sendEnabled || sending || !conversation) return;
+    const pendingFiles = attachments;
+    if ((!trimmed && pendingFiles.length === 0) || !sendEnabled || sending || !conversation) return;
     const replyId = replyTo?.messageId;
+
+    let encodedAttachments: ChannelMessageAttachmentInput[] | undefined;
+    if (pendingFiles.length > 0) {
+      try {
+        encodedAttachments = await Promise.all(pendingFiles.map(encodeAttachmentFile));
+      } catch {
+        onAttachmentError?.(copy(locale, "chat.send.failed"));
+        return;
+      }
+    }
+
     setDraft("");
     setReplyTo(undefined);
+    setAttachments(current => {
+      revokeAttachmentPreviews(current);
+      return [];
+    });
     if (fallbackTextareaRef.current) fallbackTextareaRef.current.style.height = "";
-    const ok = await onSendMessage(trimmed, replyId);
+    const ok = await onSendMessage(trimmed, replyId, encodedAttachments);
     if (!ok) {
       focusComposer();
     }
+  };
+
+  const handleMessageContextMenu = (
+    event: MouseEvent<HTMLElement>,
+    message: MeshChannelMessageItem,
+    sourceLink: ChannelMessageSourceLink | undefined,
+    canReply: boolean,
+  ) => {
+    if (hasActiveTextSelection() && !isInsideSourceLink(event.target)) {
+      return;
+    }
+    const hasCopy = message.text.trim() !== "";
+    if (!sourceLink && !canReply && !hasCopy) return;
+    event.preventDefault();
+    setContextMenu({
+      x: event.clientX,
+      y: event.clientY,
+      messageId: message.messageId,
+      ...(hasCopy ? { messageText: message.text } : {}),
+      ...(sourceLink?.url === undefined ? {} : { deepLinkUrl: sourceLink.url }),
+      ...(sourceLink?.bindingToken === undefined ? {} : { bindingToken: sourceLink.bindingToken }),
+      canReply,
+    });
+  };
+
+  const handleSourceLinkContextMenu = (
+    event: MouseEvent<HTMLAnchorElement>,
+    message: MeshChannelMessageItem,
+    sourceLink: ChannelMessageSourceLink | undefined,
+    canReply: boolean,
+  ) => {
+    if (!sourceLink?.url) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const hasCopy = message.text.trim() !== "";
+    setContextMenu({
+      x: event.clientX,
+      y: event.clientY,
+      messageId: message.messageId,
+      ...(hasCopy ? { messageText: message.text } : {}),
+      deepLinkUrl: sourceLink.url,
+      ...(sourceLink.bindingToken === undefined ? {} : { bindingToken: sourceLink.bindingToken }),
+      canReply,
+    });
   };
 
   const hasConversationChatSettings = Boolean(conversation && onOpenChatSettings);
@@ -401,7 +430,9 @@ export function ChannelChatStream({
     : null;
 
   const activeBindings = bindings.filter(binding => binding.state !== "archived").slice(0, 3);
-  const hasTimeline = messages.length > 0;
+  const canReplyGlobal = sendEnabled && capabilities?.reply !== false;
+  const canReactGlobal = sendEnabled && capabilities?.reactions === true && onToggleReaction !== undefined;
+  const mediaUploadSupported = capabilities?.mediaUpload === true;
 
   const renderEmptyStage = () => {
     if (emptyStateKind === "offline") {
@@ -558,25 +589,7 @@ export function ChannelChatStream({
         ? renderEmptyStage()
         : (
           <>
-            <div
-              className="cxc-chat-body"
-              data-has-timeline={hasTimeline ? "true" : undefined}
-              data-timeline-narrow={hasTimeline && narrow ? "true" : undefined}
-            >
-              {hasTimeline
-                ? (
-                  <ChannelChatTimeline
-                    locale={locale}
-                    account={account}
-                    botDisplayName={botDisplayName}
-                    messages={messages}
-                    activeMessageId={activeMessageId ?? messages.at(-1)?.messageId}
-                    narrow={narrow}
-                    onSelectMessage={jumpToMessage}
-                  />
-                )
-                : null}
-
+            <div className="cxc-chat-body">
               <div
                 ref={streamRef}
                 className="cxc-chat-stream"
@@ -584,10 +597,6 @@ export function ChannelChatStream({
                 aria-live="polite"
                 aria-busy={loading}
                 data-channel-chat-stream="true"
-                onScroll={handleStreamScroll}
-                onWheel={clearJumpLock}
-                onPointerDown={clearJumpLock}
-                onTouchStart={clearJumpLock}
               >
                 {hasMoreEarlier
                   ? (
@@ -626,64 +635,29 @@ export function ChannelChatStream({
                   )
                   : (
                     <div className="cxc-chat-messages-list">
-                      {messages.map(message => {
-                        const repliedMessage = message.replyToMessageId
-                          ? messageMap.get(message.replyToMessageId)
-                          : undefined;
-                        const sourceLink = resolveMessageLink(message);
-                        const canReplyThis = sendEnabled && !message.optimistic;
-                        return (
-                          <ChannelChatMessageRow
-                            key={message.messageId}
-                            locale={locale}
-                            account={account}
-                            botDisplayName={botDisplayName}
-                            message={message}
-                            repliedMessage={repliedMessage}
-                            sourceLink={sourceLink}
-                            highlighted={highlightedMessageId === message.messageId}
-                            canReply={canReplyThis}
-                            onReply={handleReplySelect}
-                            onCopyText={handleCopyText}
-                            onRetrySend={onRetrySend}
-                            onDismissFailed={onDismissFailed}
-                            onOpenSession={onOpenSession}
-                            onContextMenu={event => {
-                              const hasCopy = message.text.trim() !== "";
-                              if (!sourceLink && !canReplyThis && !hasCopy) return;
-                              event.preventDefault();
-                              setContextMenu({
-                                x: event.clientX,
-                                y: event.clientY,
-                                messageId: message.messageId,
-                                ...(hasCopy ? { messageText: message.text } : {}),
-                                ...(sourceLink?.url === undefined ? {} : { deepLinkUrl: sourceLink.url }),
-                                ...(sourceLink?.bindingToken === undefined
-                                  ? {}
-                                  : { bindingToken: sourceLink.bindingToken }),
-                                canReply: canReplyThis,
-                              });
-                            }}
-                            onSourceLinkContextMenu={event => {
-                              if (!sourceLink?.url) return;
-                              event.preventDefault();
-                              event.stopPropagation();
-                              const hasCopy = message.text.trim() !== "";
-                              setContextMenu({
-                                x: event.clientX,
-                                y: event.clientY,
-                                messageId: message.messageId,
-                                ...(hasCopy ? { messageText: message.text } : {}),
-                                deepLinkUrl: sourceLink.url,
-                                ...(sourceLink.bindingToken === undefined
-                                  ? {}
-                                  : { bindingToken: sourceLink.bindingToken }),
-                                canReply: canReplyThis,
-                              });
-                            }}
-                          />
-                        );
-                      })}
+                      {messageGroups.map(group => (
+                        <ChannelChatMessageGroup
+                          key={group.key}
+                          group={group}
+                          locale={locale}
+                          account={account}
+                          botDisplayName={botDisplayName}
+                          messageMap={messageMap}
+                          resolveSourceLink={resolveMessageLink}
+                          canReplyForMessage={msg => canReplyGlobal && !msg.optimistic}
+                          canReactForMessage={msg => canReactGlobal && !msg.optimistic && Boolean(msg.messageId)}
+                          onReply={handleReplySelect}
+                          onCopyText={handleCopyText}
+                          onToggleReaction={onToggleReaction}
+                          onRetrySend={onRetrySend}
+                          onDismissFailed={onDismissFailed}
+                          onOpenSession={onOpenSession}
+                          onOpenNewTab={onOpenNewTab}
+                          onCopyLink={onCopyLink}
+                          onMessageContextMenu={handleMessageContextMenu}
+                          onSourceLinkContextMenu={handleSourceLinkContextMenu}
+                        />
+                      ))}
                     </div>
                   )}
               </div>
@@ -691,7 +665,6 @@ export function ChannelChatStream({
 
             <ChannelChatComposer
               locale={locale}
-              account={account}
               botDisplayName={botDisplayName}
               value={draft}
               onValueChange={setDraft}
@@ -699,6 +672,11 @@ export function ChannelChatStream({
               sendEnabled={sendEnabled}
               sendDisabledReason={sendDisabledReason}
               sending={sending}
+              mediaUploadSupported={mediaUploadSupported}
+              attachments={attachments}
+              onAddAttachments={next => setAttachments(current => [...current, ...next])}
+              onRemoveAttachment={handleRemoveAttachment}
+              onAttachmentError={onAttachmentError}
               replyTo={replyTo}
               onCancelReply={() => setReplyTo(undefined)}
               editorRef={editorRef}

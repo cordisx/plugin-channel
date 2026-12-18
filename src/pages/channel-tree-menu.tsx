@@ -45,6 +45,26 @@ export function EyeOffIcon({ className = "cxc-tree-action-icon" }: { readonly cl
   );
 }
 
+/** Crisp 14x14 Lucide Power glyph aligned to CordisX 1.75 stroke weight for connection enable/disable. */
+function MenuPowerIcon({ className = "cxc-chat-context-menu-icon" }: { readonly className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      data-action-glyph="power"
+      aria-hidden="true"
+    >
+      <path d="M12 2v10" />
+      <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+    </svg>
+  );
+}
+
 export interface DeviceContextMenuState {
   readonly x: number;
   readonly y: number;
@@ -66,6 +86,8 @@ export type ChannelTreeContextMenuState =
     readonly nodeId: string | undefined;
     readonly connectionToken: string;
     readonly pinned: boolean;
+    readonly canReconnect?: boolean;
+    readonly toggleOperation?: "connection.enable" | "connection.disable" | undefined;
   }
   | {
     readonly kind: "conversation";
@@ -91,6 +113,8 @@ export type ChannelTreeMenuSpec =
     readonly nodeId: string | undefined;
     readonly connectionToken: string;
     readonly pinned: boolean;
+    readonly canReconnect?: boolean;
+    readonly toggleOperation?: "connection.enable" | "connection.disable" | undefined;
   }
   | {
     readonly kind: "conversation";
@@ -108,7 +132,13 @@ export interface ChannelTreeMenuHandlers {
     | undefined;
   readonly onHideDevice?: ((nodeId: string) => void) | undefined;
   readonly onCreateOnDevice?: ((nodeId: string) => void) | undefined;
-  readonly onOpenBotSettings?: ((connectionToken: string, nodeId?: string) => void) | undefined;
+  readonly onReconnectBot?: ((connectionToken: string, nodeId?: string) => void) | undefined;
+  readonly onToggleBotConnection?:
+    | ((connectionToken: string, operation: "connection.enable" | "connection.disable", nodeId?: string) => void)
+    | undefined;
+  readonly onOpenConversationSettings?:
+    | ((connectionToken: string, conversationId: string, nodeId?: string) => void)
+    | undefined;
 }
 
 function menuDataAttributes(spec: ChannelTreeMenuSpec): Readonly<Record<string, string>> {
@@ -135,6 +165,8 @@ function menuSpecFromState(menu: ChannelTreeContextMenuState): ChannelTreeMenuSp
       nodeId: menu.nodeId,
       connectionToken: menu.connectionToken,
       pinned: menu.pinned,
+      ...(menu.canReconnect ? { canReconnect: true } : {}),
+      ...(menu.toggleOperation === undefined ? {} : { toggleOperation: menu.toggleOperation }),
     };
   }
   return {
@@ -260,21 +292,47 @@ function ChannelTreeMenuItems({
             </button>
           )
           : null}
-        {handlers.onOpenBotSettings
+        {spec.canReconnect && handlers.onReconnectBot
           ? (
             <button
               type="button"
               role="menuitem"
               className="cxc-chat-context-menu-item"
-              data-bot-context-action="settings"
+              data-bot-context-action="reconnect"
               onClick={event => {
                 event.stopPropagation();
-                handlers.onOpenBotSettings?.(spec.connectionToken, spec.nodeId);
+                handlers.onReconnectBot?.(spec.connectionToken, spec.nodeId);
                 onClose();
               }}
             >
-              <Icon name="host:settings" className="cxc-chat-context-menu-icon" />
-              <span>{copy(locale, "chat.open-settings")}</span>
+              <Icon name="host:refresh" className="cxc-chat-context-menu-icon" />
+              <span>{copy(locale, "connection.reconnect")}</span>
+            </button>
+          )
+          : null}
+        {spec.toggleOperation && handlers.onToggleBotConnection
+          ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="cxc-chat-context-menu-item"
+              data-bot-context-action="toggle"
+              data-bot-operation={spec.toggleOperation}
+              onClick={event => {
+                event.stopPropagation();
+                handlers.onToggleBotConnection?.(spec.connectionToken, spec.toggleOperation!, spec.nodeId);
+                onClose();
+              }}
+            >
+              <MenuPowerIcon className="cxc-chat-context-menu-icon" />
+              <span>
+                {copy(
+                  locale,
+                  spec.toggleOperation === "connection.disable"
+                    ? "connection.disable-action"
+                    : "connection.enable-action",
+                )}
+              </span>
             </button>
           )
           : null}
@@ -282,25 +340,47 @@ function ChannelTreeMenuItems({
     );
   }
 
-  return handlers.onTogglePinConversation
-    ? (
-      <button
-        type="button"
-        role="menuitem"
-        className="cxc-chat-context-menu-item"
-        data-pin-action="conversation"
-        data-pinned={spec.pinned ? "true" : "false"}
-        onClick={event => {
-          event.stopPropagation();
-          handlers.onTogglePinConversation?.(spec.connectionToken, spec.conversationId, spec.nodeId);
-          onClose();
-        }}
-      >
-        <PinIcon className="cxc-chat-context-menu-icon" />
-        <span>{copy(locale, spec.pinned ? "pin.unpin" : "pin.conversation")}</span>
-      </button>
-    )
-    : null;
+  return (
+    <>
+      {handlers.onTogglePinConversation
+        ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="cxc-chat-context-menu-item"
+            data-pin-action="conversation"
+            data-pinned={spec.pinned ? "true" : "false"}
+            onClick={event => {
+              event.stopPropagation();
+              handlers.onTogglePinConversation?.(spec.connectionToken, spec.conversationId, spec.nodeId);
+              onClose();
+            }}
+          >
+            <PinIcon className="cxc-chat-context-menu-icon" />
+            <span>{copy(locale, spec.pinned ? "pin.unpin" : "pin.conversation")}</span>
+          </button>
+        )
+        : null}
+      {handlers.onOpenConversationSettings
+        ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="cxc-chat-context-menu-item"
+            data-conv-context-action="settings"
+            onClick={event => {
+              event.stopPropagation();
+              handlers.onOpenConversationSettings?.(spec.connectionToken, spec.conversationId, spec.nodeId);
+              onClose();
+            }}
+          >
+            <Icon name="host:settings" className="cxc-chat-context-menu-icon" />
+            <span>{copy(locale, "chat.open-chat-settings")}</span>
+          </button>
+        )
+        : null}
+    </>
+  );
 }
 
 /**
@@ -503,7 +583,9 @@ export function ChannelTreeContextMenu({
   onTogglePinConversation,
   onHideDevice,
   onCreateOnDevice,
-  onOpenBotSettings,
+  onReconnectBot,
+  onToggleBotConnection,
+  onOpenConversationSettings,
 }: {
   readonly menu: ChannelTreeContextMenuState | undefined;
   readonly locale: string;
@@ -544,7 +626,9 @@ export function ChannelTreeContextMenu({
     onTogglePinConversation,
     onHideDevice,
     onCreateOnDevice,
-    onOpenBotSettings,
+    onReconnectBot,
+    onToggleBotConnection,
+    onOpenConversationSettings,
   };
 
   if (HostPopover !== undefined) {

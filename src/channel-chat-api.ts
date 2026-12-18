@@ -5,6 +5,14 @@ import type {
 } from "@cordisx/protocol/channel-manager/v10";
 import type { ChannelManagerBindingDisplayV1 } from "@cordisx/protocol/channel-manager/v9";
 import type { RasterImageSnapshotV1 } from "@cordisx/protocol/raster-image/v1";
+import {
+  type ChannelChatCapabilities,
+  type ChannelMessageAttachmentInput,
+  type ChannelMessageReaction,
+  type ChannelSentAttachmentSummary,
+  normalizeChatCapabilities,
+  normalizeMessageReactions,
+} from "./channel-chat-features.js";
 import { copy, type CopyKey } from "./locales.js";
 import { type MeshChannelAccount, type MeshChannelNode, normalizeRasterImageSnapshot } from "./mesh-channels.js";
 import { searchText } from "./presentation.js";
@@ -55,6 +63,7 @@ export interface MeshChannelMessageItem {
   readonly sessionName?: string;
   readonly code?: string;
   readonly sourceSession?: MeshChannelMessageSourceSession;
+  readonly reactions?: readonly ChannelMessageReaction[];
   /** Client-only optimistic delivery state for bot-sent messages. */
   readonly optimistic?: boolean;
   readonly localError?: string;
@@ -80,6 +89,7 @@ export interface ChannelChatMessagesPage {
   readonly items: readonly MeshChannelMessageItem[];
   readonly nextCursor?: string;
   readonly source?: "remote-history" | "activity" | "merged";
+  readonly capabilities?: ChannelChatCapabilities;
   readonly unsupported?: boolean;
 }
 
@@ -96,6 +106,7 @@ export interface ChannelChatSendResult {
   readonly occurredAt?: string;
   readonly text?: string;
   readonly replyToMessageId?: string;
+  readonly sentAttachments?: readonly ChannelSentAttachmentSummary[];
   readonly code?: string;
   readonly error?: string;
   readonly status?: number;
@@ -223,6 +234,7 @@ export function normalizeMessageItem(raw: unknown): MeshChannelMessageItem | und
   const sessionName = asString(record?.sessionName);
   const code = asString(record?.code);
   const sourceSession = normalizeSourceSession(record?.sourceSession);
+  const reactions = normalizeMessageReactions(record?.reactions);
   return {
     messageId,
     direction,
@@ -238,6 +250,7 @@ export function normalizeMessageItem(raw: unknown): MeshChannelMessageItem | und
     ...(sessionName === undefined ? {} : { sessionName }),
     ...(code === undefined ? {} : { code }),
     ...(sourceSession === undefined ? {} : { sourceSession }),
+    ...(reactions === undefined ? {} : { reactions }),
   };
 }
 
@@ -356,10 +369,12 @@ export async function fetchChannelMessages(
   const source = data?.source === "remote-history" || data?.source === "activity" || data?.source === "merged"
     ? data.source
     : undefined;
+  const capabilities = normalizeChatCapabilities(data?.capabilities);
   return {
     items: sortMessagesChronologically(items),
     ...(nextCursor === undefined ? {} : { nextCursor }),
     ...(source === undefined ? {} : { source }),
+    ...(capabilities === undefined ? {} : { capabilities }),
   };
 }
 
@@ -404,8 +419,9 @@ export async function sendChannelMessage(
   conversationId: string,
   input: {
     readonly kind: ChannelChatConversationKind;
-    readonly text: string;
+    readonly text?: string;
     readonly replyToMessageId?: string;
+    readonly attachments?: readonly ChannelMessageAttachmentInput[];
   },
   signal?: AbortSignal,
   fetchFn: typeof fetch | undefined = typeof globalThis.fetch === "function" ? globalThis.fetch : undefined,
@@ -422,8 +438,9 @@ export async function sendChannelMessage(
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           kind: input.kind,
-          text: input.text,
+          ...(input.text !== undefined ? { text: input.text } : {}),
           ...(input.replyToMessageId === undefined ? {} : { replyToMessageId: input.replyToMessageId }),
+          ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
         }),
         ...(signal === undefined ? {} : { signal }),
       },
@@ -454,6 +471,16 @@ export async function sendChannelMessage(
     const occurredAt = asString(data?.occurredAt);
     const text = asRawString(data?.text);
     const replyToMessageId = asString(data?.replyToMessageId);
+    const sentAttachments = Array.isArray(data?.sentAttachments)
+      ? data.sentAttachments.flatMap(entry => {
+        const rec = asRecord(entry);
+        const name = asString(rec?.name);
+        if (!name) return [];
+        const kind: "image" | "file" = rec?.kind === "image" ? "image" : "file";
+        const attMsgId = asString(rec?.messageId);
+        return [{ name, kind, ...(attMsgId === undefined ? {} : { messageId: attMsgId }) }];
+      })
+      : undefined;
     return {
       ok: true,
       status: response.status,
@@ -463,6 +490,7 @@ export async function sendChannelMessage(
       ...(occurredAt === undefined ? {} : { occurredAt }),
       ...(text === undefined ? {} : { text }),
       ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+      ...(sentAttachments && sentAttachments.length > 0 ? { sentAttachments } : {}),
     };
   } catch {
     return { ok: false, code: "NETWORK_ERROR" };

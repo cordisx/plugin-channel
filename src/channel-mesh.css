@@ -317,59 +317,32 @@
   flex-shrink: 0;
 }
 
-.cxc-tree-label-with-pin {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  max-width: 100%;
+/* Miniature circular pin badge anchored at top-right corner of tree icons/avatars (zero row-end collision) */
+.cxc-tree-corner-pin {
+  position: absolute;
+  inset-block-start: -3px;
+  inset-inline-end: -3px;
+  z-index: 2;
+  display: inline-grid;
+  width: 13px;
+  height: 13px;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(
+    in srgb,
+    var(--cx-primary, currentcolor) 16%,
+    var(--cx-surface-raised, canvas)
+  );
+  color: var(--cx-primary, var(--cx-text, currentcolor));
+  box-shadow: 0 0 0 1.5px var(--cx-surface-raised, var(--cx-surface, canvas));
+  pointer-events: none;
 }
 
-.cxc-tree-label-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cxc-tree-pin-indicator {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  color: var(--cx-muted, inherit);
-  opacity: 0.72;
-  flex-shrink: 0;
-  transition: opacity 120ms ease;
-}
-
-.cxc-tree-group-toggle > .cxc-tree-pin-indicator {
-  margin-inline-start: auto;
-}
-
-.cxc-tree-pin-icon {
+.cxc-tree-corner-pin-icon {
   display: block;
-  width: 12px;
-  height: 12px;
+  width: 8px;
+  height: 8px;
   flex-shrink: 0;
-}
-
-.cxc-tree-group-header:is(:hover, :focus-within, [data-menu-open="true"])
-  .cxc-tree-pin-indicator,
-.cxc-channel-device-group
-  > :first-child:is(:hover, :focus-within)
-  .cxc-tree-pin-indicator,
-.cxc-channel-bot-group
-  > :first-child:is(:hover, :focus-within)
-  .cxc-tree-pin-indicator,
-.cxc-channel-device-group[data-menu-open="true"]
-  > :first-child
-  .cxc-tree-pin-indicator,
-.cxc-channel-bot-group[data-menu-open="true"]
-  > :first-child
-  .cxc-tree-pin-indicator {
-  opacity: 0;
 }
 
 .cxc-tree-conv-row {
@@ -552,7 +525,6 @@
   .cxc-tree-chevron,
   .cxc-tree-group-actions,
   .cxc-group-action-btn,
-  .cxc-tree-pin-indicator,
   .cxc-tree-conv-rest,
   .cxc-tree-conv-actions,
   .cxc-tree-status-retry-btn,

@@ -491,6 +491,8 @@ test("ChannelSidebar sorts pinned devices, bots, and conversations first across 
     "pinned bot must render before unpinned bot in 2-level tree",
   );
   assert.match(depth2Html, /data-pinned="true"[^>]*data-channel-bot-group="true"/);
+  assert.match(depth2Html, /class="cxc-tree-corner-pin"[^>]*data-channel-pinned-icon="true"/);
+  assert.doesNotMatch(depth2Html, /cxc-tree-pin-indicator|cxc-tree-label-with-pin/);
 
   // Depth 1 (flattened): pinned conversation sorts first with pin icon and hover [•••].
   const depth1Html = renderToStaticMarkup(
@@ -525,6 +527,8 @@ test("ChannelSidebar sorts pinned devices, bots, and conversations first across 
     "pinned conversation must render before unpinned conversation in 1-level flattened tree",
   );
   assert.match(depth1Html, /data-pinned="true"[^>]*data-channel-conversation-leaf="oc_2"/);
+  assert.match(depth1Html, /class="cxc-tree-corner-pin"[^>]*data-channel-pinned-icon="true"/);
+  assert.doesNotMatch(depth1Html, /cxc-tree-pin-indicator/);
   assert.match(depth1Html, /data-conversation-more="oc_2"/);
 
   // Unified context menu renders Pin / Unpin for Device, Bot, and Conversation.
@@ -542,16 +546,30 @@ test("ChannelSidebar sorts pinned devices, bots, and conversations first across 
 
   const botMenuHtml = renderToStaticMarkup(
     createElement(ChannelTreeContextMenu, {
-      menu: { kind: "bot", x: 10, y: 10, nodeId: "node-local", connectionToken: "conn-gear-1", pinned: true },
+      menu: {
+        kind: "bot",
+        x: 10,
+        y: 10,
+        nodeId: "node-local",
+        connectionToken: "conn-gear-1",
+        pinned: true,
+        canReconnect: true,
+        toggleOperation: "connection.disable",
+      },
       locale: "zh-CN",
       onClose() {},
       onTogglePinBot() {},
-      onOpenBotSettings() {},
+      onReconnectBot() {},
+      onToggleBotConnection() {},
     }),
   );
   assert.match(botMenuHtml, /data-pin-action="bot" data-pinned="true"/);
   assert.match(botMenuHtml, /取消置顶/);
-  assert.match(botMenuHtml, /data-bot-context-action="settings"/);
+  assert.doesNotMatch(botMenuHtml, /data-bot-context-action="settings"/);
+  assert.match(botMenuHtml, /data-bot-context-action="reconnect"/);
+  assert.match(botMenuHtml, /重新连接/);
+  assert.match(botMenuHtml, /data-bot-context-action="toggle" data-bot-operation="connection\.disable"/);
+  assert.match(botMenuHtml, /停用连接/);
 
   const convMenuHtml = renderToStaticMarkup(
     createElement(ChannelTreeContextMenu, {
@@ -567,8 +585,11 @@ test("ChannelSidebar sorts pinned devices, bots, and conversations first across 
       locale: "zh-CN",
       onClose() {},
       onTogglePinConversation() {},
+      onOpenConversationSettings() {},
     }),
   );
   assert.match(convMenuHtml, /data-pin-action="conversation" data-pinned="false"/);
   assert.match(convMenuHtml, /置顶该聊天/);
+  assert.match(convMenuHtml, /data-conv-context-action="settings"/);
+  assert.match(convMenuHtml, /群聊设置/);
 });

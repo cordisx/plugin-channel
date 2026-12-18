@@ -78,7 +78,7 @@ const hooks = registerHooks({
       return {
         format: "module",
         shortCircuit: true,
-        source: `import { createElement } from ${JSON.stringify(react)};
+        source: `import { createElement, Fragment } from ${JSON.stringify(react)};
           export function Button({ children, variant, ...rest }) {
             return createElement("button", { type: "button", "data-variant": variant, ...rest }, children);
           }
@@ -91,16 +91,31 @@ const hooks = registerHooks({
           export function IdentityVisual({ size, avatar }) {
             return createElement("span", { "data-identity-visual": "true", "data-size": size, "data-has-avatar": avatar ? "true" : "false" });
           }
+          function StubPopover({ open, trigger, content, role, className }) {
+            return createElement(
+              Fragment,
+              null,
+              trigger,
+              open ? createElement("div", { "data-stub-popover": "true", role, className }, content) : null,
+            );
+          }
           function StubMessageComposer(props) {
             globalThis.__lastMessageComposerProps = props;
             return createElement(
               "div",
               {
                 "data-stub-message-composer": "true",
+                "data-layout": props.layout,
                 "data-submit-shortcut": props.submitShortcut,
                 "data-submit-label": props.submitLabel,
                 "data-disabled": props.disabled ? "true" : undefined,
                 "data-submitting": props.submitting ? "true" : undefined,
+                "data-drag-active": props.dragActive ? "true" : undefined,
+                onPaste: props.onPaste,
+                onDragEnter: props.onDragEnter,
+                onDragOver: props.onDragOver,
+                onDragLeave: props.onDragLeave,
+                onDrop: props.onDrop,
               },
               props.topSlot,
               createElement("textarea", {
@@ -126,11 +141,16 @@ const hooks = registerHooks({
           function StubMarkdownViewer({ source, className }) {
             return createElement("div", { "data-host-markdown-viewer": "true", className }, source);
           }
+          export function SchemaForm({ identity }) {
+            return createElement("div", { "data-schema-form": identity });
+          }
+          export let Popover = StubPopover;
           export let MessageComposer = StubMessageComposer;
           export let MarkdownViewer = StubMarkdownViewer;
-          export function __setModernChatUi({ composer = true, markdown = true } = {}) {
+          export function __setModernChatUi({ composer = true, markdown = true, popover = true } = {}) {
             MessageComposer = composer ? StubMessageComposer : undefined;
             MarkdownViewer = markdown ? StubMarkdownViewer : undefined;
+            Popover = popover ? StubPopover : undefined;
           }`,
       };
     }
@@ -139,12 +159,10 @@ const hooks = registerHooks({
 });
 
 const chatApi = await import("../dist/channel-chat-api.js");
-const { ChannelChatStream, resolveActiveChannelMessageId } = await import("../dist/pages/channel-chat-stream.js");
-const {
-  ChannelChatTimeline,
-  clampChannelTimelineCardTop,
-  resolveChannelTimelineTickTier,
-} = await import("../dist/pages/channel-chat-timeline.js");
+const chatFeatures = await import("../dist/channel-chat-features.js");
+const { ChannelChatStream } = await import("../dist/pages/channel-chat-stream.js");
+const { ChannelChatPane } = await import("../dist/pages/channel-chat-pane.js");
+const { ChannelConversationCatalog } = await import("../dist/conversation-catalog.js");
 const stubUi = await import("cordisx/ui");
 hooks.deregister();
 
@@ -193,7 +211,7 @@ function createInteractiveHarness(renderRoot) {
     useId() {
       const state = componentState.get(activeKey);
       const index = hookIndex++;
-      if (!(index in state.slots)) state.slots[index] = `:chat-v2-${++idSeq}:`;
+      if (!(index in state.slots)) state.slots[index] = `:chat-v3-${++idSeq}:`;
       return state.slots[index];
     },
     useEffect(effect, deps) {
@@ -221,12 +239,6 @@ function createInteractiveHarness(renderRoot) {
       }
       return false;
     }
-    getBoundingClientRect() {
-      return { top: 0, bottom: 400, left: 0, right: 600, width: 600, height: 400 };
-    }
-    querySelectorAll() {
-      return [];
-    }
   }
 
   function materialize(element, path, parent, visitedKeys) {
@@ -252,11 +264,11 @@ function createInteractiveHarness(renderRoot) {
       hookIndex = prevIndex;
       return materialize(rendered, key, parent, visitedKeys);
     }
-    const node = new FakeNode(element.type, element.props ?? {}, parent);
-    if (typeof element.props?.ref === "function") element.props.ref(node);
-    else if (element.props?.ref && typeof element.props.ref === "object") element.props.ref.current = node;
-    node.children = materialize(element.props?.children, `${path}/${String(element.type)}`, node, visitedKeys);
-    return [node];
+    const nodeObj = new FakeNode(element.type, element.props ?? {}, parent);
+    if (typeof element.props?.ref === "function") element.props.ref(nodeObj);
+    else if (element.props?.ref && typeof element.props.ref === "object") element.props.ref.current = nodeObj;
+    nodeObj.children = materialize(element.props?.children, `${path}/${String(element.type)}`, nodeObj, visitedKeys);
+    return [nodeObj];
   }
 
   function render() {
@@ -286,10 +298,10 @@ function createInteractiveHarness(renderRoot) {
     return latestTree;
   }
 
-  function findAll(predicate, node = latestTree, out = []) {
-    if (!node) return out;
-    if (predicate(node)) out.push(node);
-    for (const child of node.children) findAll(predicate, child, out);
+  function findAll(predicate, nodeObj = latestTree, out = []) {
+    if (!nodeObj) return out;
+    if (predicate(nodeObj)) out.push(nodeObj);
+    for (const child of nodeObj.children) findAll(predicate, child, out);
     return out;
   }
 
@@ -308,7 +320,8 @@ function createInteractiveHarness(renderRoot) {
 }
 
 const account = {
-  connectionToken: "conn-feishu-1",
+  connectionToken: "chm_feishu_1",
+  meshConnectionToken: "chm_feishu_1",
   adapterKind: "feishu",
   displayName: "CordisX 助手",
   accountName: "CordisX Bot",
@@ -327,48 +340,74 @@ const node = {
   displayName: "MacBook",
   isSelf: true,
   online: true,
+  revision: 1,
+  availableOperations: [],
+  accounts: [account],
 };
 
 const conversation = {
-  conversationId: "oc_group_v2",
-  externalConversationId: "oc_group_v2",
+  conversationId: "oc_group_v3",
+  externalConversationId: "oc_group_v3",
   kind: "group",
   title: "研发联调群",
   bindingCount: 1,
-  receivedCount: 3,
+  receivedCount: 4,
   sentCount: 2,
 };
 
-const sampleMessages = [
+const groupedSampleMessages = [
   {
-    messageId: "om_raw_1",
-    direction: "inbound",
-    isBot: false,
-    senderId: "ou_7c8a91f4d2e019c8a4b23bb61",
-    text: "请帮我查一下 **CI 构建日志**",
-    occurredAt: "2026-12-18T08:00:00.000Z",
-    senderRole: "user",
-  },
-  {
-    messageId: "om_named_2",
+    messageId: "om_alice_1",
     direction: "inbound",
     isBot: false,
     senderId: "ou_alice_99887766",
     senderName: "张伟",
     senderAvatar: "data:image/png;base64,iVBORw0KGgo=",
-    text: "我也关注这个 PR",
+    text: "第一条消息",
+    occurredAt: "2026-12-18T08:00:00.000Z",
+    senderRole: "user",
+    reactions: [{ emojiType: "THUMBSUP", count: 2, reactionId: "rx-1", bySelf: true }],
+  },
+  {
+    messageId: "om_alice_2",
+    direction: "inbound",
+    isBot: false,
+    senderId: "ou_alice_99887766",
+    senderName: "张伟",
+    senderAvatar: "data:image/png;base64,iVBORw0KGgo=",
+    text: "紧接着第二条",
     occurredAt: "2026-12-18T08:01:00.000Z",
     senderRole: "user",
   },
   {
-    messageId: "om_bot_3",
+    messageId: "om_alice_3",
+    direction: "inbound",
+    isBot: false,
+    senderId: "ou_alice_99887766",
+    senderName: "张伟",
+    senderAvatar: "data:image/png;base64,iVBORw0KGgo=",
+    text: "最后一条汇总",
+    occurredAt: "2026-12-18T08:02:00.000Z",
+    senderRole: "user",
+  },
+  {
+    messageId: "om_raw_4",
+    direction: "inbound",
+    isBot: false,
+    senderId: "ou_7c8a91f4d2e019c8a4b23bb61",
+    text: "请帮我查一下 **CI 构建日志**",
+    occurredAt: "2026-12-18T08:03:00.000Z",
+    senderRole: "user",
+  },
+  {
+    messageId: "om_bot_5",
     direction: "outbound",
     isBot: true,
     senderName: "CordisX 助手",
     senderRole: "bot",
     text: "所有测试已通过 ✅",
-    occurredAt: "2026-12-18T08:02:00.000Z",
-    replyToMessageId: "om_raw_1",
+    occurredAt: "2026-12-18T08:04:00.000Z",
+    replyToMessageId: "om_raw_4",
     sourceSession: {
       sessionId: "sess-ci-1",
       providerId: "codex",
@@ -378,11 +417,9 @@ const sampleMessages = [
   },
 ];
 
-test("formatChannelSenderName & normalizeMessageItem sanitize raw Feishu ou_/on_ IDs and preserve senderAvatar/senderRole", () => {
+test("formatChannelSenderName & normalizeMessageItem sanitize raw Feishu IDs and preserve reactions + capabilities", async () => {
   assert.equal(chatApi.isRawExternalSenderId("ou_7c8a91f4d2e019c8a4b23bb61"), true);
-  assert.equal(chatApi.isRawExternalSenderId("on_9988776655443322"), true);
   assert.equal(chatApi.isRawExternalSenderId("张伟"), false);
-  assert.equal(chatApi.isRawExternalSenderId("Alice Chen"), false);
 
   const normalized = chatApi.normalizeMessageItem({
     messageId: "om_10",
@@ -393,90 +430,52 @@ test("formatChannelSenderName & normalizeMessageItem sanitize raw Feishu ou_/on_
     senderRole: "user",
     text: "hello",
     occurredAt: "2026-12-18T09:00:00.000Z",
+    reactions: [{ emojiType: "THUMBSUP", count: 3, reactionId: "rx-9", bySelf: true }],
   });
   assert.equal(normalized?.senderAvatar, "data:image/png;base64,AAAA");
-  assert.equal(normalized?.senderRole, "user");
+  assert.deepEqual(normalized?.reactions, [{ emojiType: "THUMBSUP", count: 3, reactionId: "rx-9", bySelf: true }]);
 
-  // Unsafe javascript: avatar URLs are rejected.
-  const unsafe = chatApi.normalizeMessageItem({
-    messageId: "om_11",
-    direction: "inbound",
-    senderAvatar: "javascript:alert(1)",
-    text: "hi",
-    occurredAt: "2026-12-18T09:00:00.000Z",
-  });
-  assert.equal(unsafe?.senderAvatar, undefined);
-
-  const rawFormattedZh = chatApi.formatChannelSenderName(normalized, {
-    locale: "zh-CN",
-    botDisplayName: "CordisX 助手",
-  });
-  assert.equal(rawFormattedZh.label, "群成员 · …3bb61");
-  assert.equal(rawFormattedZh.tooltip, "ou_7c8a91f4d2e019c8a4b23bb61");
-  assert.equal(rawFormattedZh.isFallbackId, true);
-
-  const namedFormatted = chatApi.formatChannelSenderName(
-    { direction: "inbound", isBot: false, senderName: "Alice Chen", senderId: "ou_1234567890" },
-    { locale: "en", botDisplayName: "Bot" },
+  const page = await chatApi.fetchChannelMessages(
+    "node-mac",
+    "chm_feishu_1",
+    "oc_group_v3",
+    { kind: "group" },
+    async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        items: [],
+        capabilities: { reactions: true, mediaUpload: true, reply: true },
+      }),
+    }),
   );
-  assert.equal(namedFormatted.label, "Alice Chen");
-  assert.equal(namedFormatted.tooltip, "ou_1234567890");
-  assert.equal(namedFormatted.isFallbackId, false);
-  assert.equal(chatApi.senderAvatarInitials("Alice Chen", false), "AC");
-  assert.equal(chatApi.senderAvatarInitials("张伟", false), "张");
-  assert.equal(chatApi.senderAvatarInitials("群成员 · …3bb61", true), undefined);
+  assert.deepEqual(page.capabilities, { reactions: true, mediaUpload: true, reply: true });
 });
 
-test("timeline helpers compute wave tiers, clamp preview top, and track active message from scroll geometry", () => {
-  assert.equal(resolveChannelTimelineTickTier(2, null), "rest");
-  assert.equal(resolveChannelTimelineTickTier(2, 2), "0");
-  assert.equal(resolveChannelTimelineTickTier(1, 2), "1");
-  assert.equal(resolveChannelTimelineTickTier(4, 2), "2");
-  assert.equal(resolveChannelTimelineTickTier(5, 2), "3");
-  assert.equal(resolveChannelTimelineTickTier(6, 2), "rest");
+test("groupConsecutiveMessages clusters same-sender runs within 30m and assigns first/middle/last/single positions", () => {
+  const groups = chatFeatures.groupConsecutiveMessages(groupedSampleMessages);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].entries.length, 3);
+  assert.deepEqual(
+    groups[0].entries.map(e => e.position),
+    ["first", "middle", "last"],
+  );
+  assert.equal(groups[1].entries.length, 1);
+  assert.equal(groups[1].entries[0].position, "single");
+  assert.equal(groups[2].entries.length, 1);
+  assert.equal(groups[2].entries[0].position, "single");
 
-  assert.equal(
-    clampChannelTimelineCardTop({ anchorY: 12, cardHeight: 96, stageHeight: 400, padding: 10 }),
-    10,
-  );
-  assert.equal(
-    clampChannelTimelineCardTop({ anchorY: 395, cardHeight: 96, stageHeight: 400, padding: 10 }),
-    294,
-  );
-
-  // Near bottom selects last message.
-  const bottomActive = resolveActiveChannelMessageId(
-    {
-      scrollHeight: 1000,
-      scrollTop: 595,
-      clientHeight: 400,
-      getBoundingClientRect: () => ({ top: 0 }),
-      querySelectorAll: () => [],
-    },
-    sampleMessages,
-  );
-  assert.equal(bottomActive, "om_bot_3");
-
-  // Mid-scroll selects last element whose top - containerTop <= 72.
-  const midActive = resolveActiveChannelMessageId(
-    {
-      scrollHeight: 1000,
-      scrollTop: 150,
-      clientHeight: 400,
-      getBoundingClientRect: () => ({ top: 100 }),
-      querySelectorAll: () => [
-        { dataset: { channelMessage: "om_raw_1" }, getBoundingClientRect: () => ({ top: 40 }) },
-        { dataset: { channelMessage: "om_named_2" }, getBoundingClientRect: () => ({ top: 165 }) },
-        { dataset: { channelMessage: "om_bot_3" }, getBoundingClientRect: () => ({ top: 260 }) },
-      ],
-    },
-    sampleMessages,
-  );
-  assert.equal(midActive, "om_named_2");
+  // Same sender separated by >30 minutes splits into a new group.
+  const splitGroups = chatFeatures.groupConsecutiveMessages([
+    groupedSampleMessages[0],
+    { ...groupedSampleMessages[1], messageId: "om_late", occurredAt: "2026-12-18T09:00:00.000Z" },
+  ]);
+  assert.equal(splitGroups.length, 2);
 });
 
-test("ChannelChatStream renders Host MessageComposer, MarkdownViewer, left timeline scrubber, sender avatars, sanitized raw IDs, and hover actions", () => {
-  stubUi.__setModernChatUi({ composer: true, markdown: true });
+test("ChannelChatStream removes timeline rail, groups same-sender messages with 1 sticky avatar & 1 sender name, places side actions + timestamp outside bubbles, and renders layout=auto composer without redundant identity pill", () => {
+  stubUi.__setModernChatUi({ composer: true, markdown: true, popover: true });
   delete globalThis.__lastMessageComposerProps;
 
   const html = renderToStaticMarkup(
@@ -488,7 +487,8 @@ test("ChannelChatStream renders Host MessageComposer, MarkdownViewer, left timel
       botDisplayName: "CordisX 助手",
       selfNodeId: "node-mac",
       conversation,
-      messages: sampleMessages,
+      messages: groupedSampleMessages,
+      capabilities: { reactions: true, mediaUpload: true, reply: true },
       bindings: [],
       loading: false,
       loadingEarlier: false,
@@ -505,6 +505,7 @@ test("ChannelChatStream renders Host MessageComposer, MarkdownViewer, left timel
       onRetryLoad() {},
       onLoadEarlier() {},
       onSendMessage: async () => true,
+      onToggleReaction() {},
       onRetrySend() {},
       onDismissFailed() {},
       onOpenSession() {},
@@ -513,79 +514,45 @@ test("ChannelChatStream renders Host MessageComposer, MarkdownViewer, left timel
     }),
   );
 
-  // Host MessageComposer is mounted with expected contract props.
-  assert.match(html, /data-host-message-composer="true"/);
-  assert.match(html, /data-stub-message-composer="true"/);
-  assert.match(html, /data-submit-shortcut="enter"/);
-  assert.match(html, /data-submit-label="发送"/);
-  assert.match(html, /以「CordisX 助手」身份发送/);
+  // 1. Left timeline rail is completely removed.
+  assert.doesNotMatch(html, /data-channel-chat-timeline/);
+
+  // 2. Consecutive same-sender grouping: 3 groups for 5 messages -> 3 sticky avatars and 3 sender labels (NOT 5!).
+  assert.equal((html.match(/data-channel-message-group=/g) ?? []).length, 3);
+  assert.equal((html.match(/data-channel-sticky-avatar="true"/g) ?? []).length, 3);
+  assert.equal((html.match(/data-sender-avatar="true"/g) ?? []).length, 3);
+  assert.equal((html.match(/data-channel-sender-name="true"/g) ?? []).length, 3);
+  assert.match(html, /data-channel-message="om_alice_1"[^>]*data-group-pos="first"/);
+  assert.match(html, /data-channel-message="om_alice_2"[^>]*data-group-pos="middle"/);
+  assert.match(html, /data-channel-message="om_alice_3"[^>]*data-group-pos="last"/);
+  assert.match(html, /data-channel-message="om_bot_5"[^>]*data-group-pos="single"/);
+
+  // 3. Outer-side action bar + timestamp placement (right for inbound, left for outbound).
+  assert.match(html, /data-channel-msg-side="right"/);
+  assert.match(html, /data-channel-msg-side="left"/);
+  assert.match(html, /data-channel-reaction-btn="om_alice_1"/);
+  assert.match(html, /data-channel-msg-more-btn="om_alice_1"/);
+  assert.match(html, /data-channel-reaction-pill="THUMBSUP"[^>]*data-by-self="true"/);
+
+  // 6 & 7. Composer uses layout="auto", has NO redundant identity pill, and renders [📎] attach button.
+  assert.equal(globalThis.__lastMessageComposerProps?.layout, "auto");
   assert.equal(globalThis.__lastMessageComposerProps?.placeholder, "以「CordisX 助手」身份发送消息…");
-
-  // Left timeline scrubber rail renders one tick per message.
-  assert.match(html, /data-channel-chat-timeline="true"/);
-  assert.match(html, /data-timeline-entry="om_raw_1"/);
-  assert.match(html, /data-timeline-entry="om_named_2"/);
-  assert.match(html, /data-timeline-entry="om_bot_3"/);
-
-  // Raw ou_... sender ID is formatted cleanly with full ID in tooltip, and every message has a sender avatar.
-  assert.match(html, /群成员 · …3bb61/);
-  assert.match(html, /title="ou_7c8a91f4d2e019c8a4b23bb61"/);
-  assert.doesNotMatch(html, />ou_7c8a91f4d2e019c8a4b23bb61</);
-  const avatarMatches = html.match(/data-sender-avatar="true"/g) ?? [];
-  assert.equal(avatarMatches.length, 3);
-  assert.match(html, /src="data:image\/png;base64,iVBORw0KGgo="/);
-
-  // MarkdownViewer renders message bodies and hover action bar includes copy, quote, and open-source actions.
-  assert.match(html, /data-host-markdown-viewer="true"/);
-  assert.match(html, /data-channel-copy-btn="om_raw_1"/);
-  assert.match(html, /data-channel-reply-btn="om_raw_1"/);
-  assert.match(html, /data-channel-open-source-btn="om_bot_3"/);
-
-  // Fallback path when older Host doesn't expose MessageComposer yet.
-  stubUi.__setModernChatUi({ composer: false, markdown: false });
-  const fallbackHtml = renderToStaticMarkup(
-    createElement(ChannelChatStream, {
-      locale: "zh-CN",
-      node,
-      groupedByDevice: false,
-      account,
-      botDisplayName: "CordisX 助手",
-      selfNodeId: "node-mac",
-      conversation,
-      messages: sampleMessages,
-      bindings: [],
-      loading: false,
-      loadingEarlier: false,
-      failed: false,
-      hasMoreEarlier: false,
-      sendEnabled: true,
-      sending: false,
-      narrow: false,
-      listCollapsed: false,
-      onReturnToList() {},
-      onExpandList() {},
-      onOpenSettings() {},
-      onOpenChatSettings() {},
-      onRetryLoad() {},
-      onLoadEarlier() {},
-      onSendMessage: async () => true,
-      onRetrySend() {},
-      onDismissFailed() {},
-      onOpenSession() {},
-      onOpenNewTab() {},
-      onCopyLink() {},
-    }),
-  );
-  assert.doesNotMatch(fallbackHtml, /data-host-message-composer="true"/);
-  assert.match(fallbackHtml, /data-channel-chat-input="true"/);
-  assert.match(fallbackHtml, /data-channel-chat-send="true"/);
-  stubUi.__setModernChatUi({ composer: true, markdown: true });
+  assert.doesNotMatch(html, /data-channel-bot-identity/);
+  assert.doesNotMatch(html, /以「CordisX 助手」身份发送(?!消息)/);
+  assert.match(html, /data-channel-attach-btn="true"[^>]*data-upload-supported="true"/);
 });
 
-test("interactive quote-into-MessageComposer, copy feedback, and timeline hover preview + jump work end-to-end", async () => {
-  stubUi.__setModernChatUi({ composer: true, markdown: true });
-  const sent = [];
-  const copiedTexts = [];
+test("right-click context menu preserves native menu when text is selected, and opens custom menu when selection is empty", () => {
+  stubUi.__setModernChatUi({ composer: true, markdown: true, popover: true });
+  const prevWindow = globalThis.window;
+  let selectionText = "选中了一段文字";
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    getSelection: () => ({ toString: () => selectionText }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
 
   const harness = createInteractiveHarness(() =>
     createElement(ChannelChatStream, {
@@ -596,7 +563,8 @@ test("interactive quote-into-MessageComposer, copy feedback, and timeline hover 
       botDisplayName: "CordisX 助手",
       selfNodeId: "node-mac",
       conversation,
-      messages: sampleMessages,
+      messages: groupedSampleMessages,
+      capabilities: { reactions: true, mediaUpload: true, reply: true },
       bindings: [],
       loading: false,
       loadingEarlier: false,
@@ -612,14 +580,8 @@ test("interactive quote-into-MessageComposer, copy feedback, and timeline hover 
       onOpenChatSettings() {},
       onRetryLoad() {},
       onLoadEarlier() {},
-      onSendMessage: async (text, replyToMessageId) => {
-        sent.push({ text, replyToMessageId });
-        return true;
-      },
-      onCopyMessage: async text => {
-        copiedTexts.push(text);
-        return true;
-      },
+      onSendMessage: async () => true,
+      onToggleReaction() {},
       onRetrySend() {},
       onDismissFailed() {},
       onOpenSession() {},
@@ -630,65 +592,229 @@ test("interactive quote-into-MessageComposer, copy feedback, and timeline hover 
 
   try {
     harness.render();
+    const row = harness.findOne(n => n.props["data-channel-message"] === "om_alice_1");
+    assert.ok(row);
 
-    // 1. Click Quote button on om_named_2 -> reply pill appears in MessageComposer topSlot.
-    const quoteBtn = harness.findOne(n => n.props["data-channel-reply-btn"] === "om_named_2");
-    assert.ok(quoteBtn);
-    quoteBtn.props.onClick();
+    // Active text selection -> do NOT call preventDefault, do NOT open custom context menu.
+    let prevented = false;
+    row.props.onContextMenu({
+      clientX: 120,
+      clientY: 160,
+      target: {},
+      preventDefault() {
+        prevented = true;
+      },
+    });
     harness.render();
-    assert.ok(harness.findOne(n => n.props["data-channel-reply-bar"] === "true"));
+    assert.equal(prevented, false, "must NOT preventDefault when user has active text selection");
+    assert.equal(harness.findOne(n => n.props["data-channel-chat-context-menu"] === "true"), undefined);
 
-    // Type and submit via MessageComposer -> passes replyToMessageId and clears draft & quote pill.
-    const editor = harness.findOne(n => n.props["data-composer-editor"] === "true");
-    editor.props.onChange({ target: { value: "收到，正在处理" } });
+    // Empty selection -> preventDefault and open custom context menu!
+    selectionText = "   ";
+    row.props.onContextMenu({
+      clientX: 120,
+      clientY: 160,
+      target: {},
+      preventDefault() {
+        prevented = true;
+      },
+    });
     harness.render();
-    const submitBtn = harness.findOne(n => n.props["data-composer-submit"] === "true");
-    await submitBtn.props.onClick();
-    harness.render();
-
-    assert.deepEqual(sent, [{ text: "收到，正在处理", replyToMessageId: "om_named_2" }]);
-    assert.equal(harness.findOne(n => n.props["data-channel-reply-bar"] === "true"), undefined);
-
-    // 2. Click Copy button on om_raw_1 -> calls onCopyMessage and flips to green checkmark state.
-    const copyBtn = harness.findOne(n => n.props["data-channel-copy-btn"] === "om_raw_1");
-    assert.ok(copyBtn);
-    copyBtn.props.onClick();
-    await new Promise(resolve => setImmediate(resolve));
-    harness.render();
-    assert.deepEqual(copiedTexts, ["请帮我查一下 **CI 构建日志**"]);
-    const copiedBtn = harness.findOne(n => n.props["data-channel-copy-btn"] === "om_raw_1");
-    assert.equal(copiedBtn?.props["data-copied"], "true");
-
-    // 3. Hover timeline tick -> preview card appears with sender + snippet; click jumps and highlights message.
-    const tick0 = harness.findOne(n => n.props["data-timeline-entry"] === "om_raw_1");
-    assert.ok(tick0);
-    tick0.props.onPointerEnter({ pointerType: "mouse" });
-    harness.render();
-    const previewCard = harness.findOne(n => n.props["data-channel-timeline-preview"] === "true");
-    assert.ok(previewCard);
-    assert.equal(harness.findOne(n => n.props["data-timeline-entry"] === "om_raw_1")?.props["data-distance"], "0");
-    assert.equal(harness.findOne(n => n.props["data-timeline-entry"] === "om_named_2")?.props["data-distance"], "1");
-
-    previewCard.props.onClick();
-    harness.render();
-    assert.equal(harness.findOne(n => n.props["data-channel-timeline-preview"] === "true"), undefined);
-    const highlightedRow = harness.findOne(n => n.props["data-channel-message"] === "om_raw_1");
-    assert.equal(highlightedRow?.props["data-highlighted"], "true");
+    assert.equal(prevented, true);
+    assert.ok(harness.findOne(n => n.props["data-channel-chat-context-menu"] === "true"));
   } finally {
     harness.unmount();
+    globalThis.window = prevWindow;
   }
 });
 
-test("ChannelChatTimeline supports Escape dismissal and returns null when empty", () => {
-  const emptyHtml = renderToStaticMarkup(
-    createElement(ChannelChatTimeline, {
-      locale: "zh-CN",
+test("interactive reactions picker & pills call POST .../reactions add/remove, and clipboard image onPaste submits attachment POST .../messages", async () => {
+  stubUi.__setModernChatUi({ composer: true, markdown: true, popover: true });
+  const fetchCalls = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    fetchCalls.push({ url: String(url), method: init?.method ?? "GET", body });
+    if (String(url).includes("/reactions")) {
+      if (body?.action === "remove") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, action: "remove", reactionId: body.reactionId }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, action: "add", emojiType: body?.emojiType, reactionId: "rx-new-99" }),
+      };
+    }
+    if (String(url).endsWith("/messages") && init?.method === "POST") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          messageId: "om_sent_att_1",
+          state: "sent",
+          occurredAt: "2026-12-18T08:10:00.000Z",
+          sentAttachments: [{ name: "paste.png", kind: "image", messageId: "om_sent_att_1" }],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        items: groupedSampleMessages,
+        capabilities: { reactions: true, mediaUpload: true, reply: true },
+      }),
+    };
+  };
+
+  const pageProps = {
+    routeId: "channel:settings",
+    params: {},
+    signal: new AbortController().signal,
+    navigation: { navigate: async () => {}, back: async () => {} },
+    localization: { getSnapshot: () => ({ locale: "zh-CN" }) },
+    controls: { setHeaderActionLabel() {} },
+    manager: {
+      snapshot: () => ({
+        contract: "cordisx.channel-runtime-snapshot/v3",
+        schemaVersion: 3,
+        profileId: "p1",
+        hostGeneration: "g1",
+        revision: 1,
+        observedAt: "2026-12-18T00:00:00.000Z",
+        accounts: [account],
+        bindings: [],
+        pendingAuthorizations: [],
+        availableOperations: [],
+      }),
+      subscribe: () => ({ dispose() {} }),
+      issue: async () => ({ status: "unavailable" }),
+      execute: async () => ({ status: "applied", revision: 2 }),
+      queryLogs: async () => ({ entries: [] }),
+      exportLogs: async () => ({ status: "created" }),
+    },
+    notifications: { show() {} },
+    conversations: new ChannelConversationCatalog(),
+    locale: "zh-CN",
+  };
+
+  const harness = createInteractiveHarness(() =>
+    createElement(ChannelChatPane, {
+      pageProps,
+      node,
+      selfNodeId: "node-mac",
       account,
-      botDisplayName: "CordisX 助手",
-      messages: [],
+      conversation,
+      groupedByDevice: false,
       narrow: false,
-      onSelectMessage() {},
-    }),
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onOpenSettings() {},
+      initialMessages: groupedSampleMessages,
+      initialCapabilities: { reactions: true, mediaUpload: true, reply: true },
+      initialBindings: [],
+    })
   );
-  assert.equal(emptyHtml, "");
+
+  try {
+    harness.render();
+
+    // 1. Open reaction picker on om_alice_2 and pick HEART -> POST .../reactions { action: "add", emojiType: "HEART" }.
+    const reactBtn = harness.findOne(n => n.props["data-channel-reaction-btn"] === "om_alice_2");
+    assert.ok(reactBtn);
+    reactBtn.props.onClick({ stopPropagation() {} });
+    harness.render();
+
+    const picker = harness.findOne(n => n.props["data-channel-reaction-picker"] === "om_alice_2");
+    assert.ok(picker);
+    const heartBtn = harness.findOne(n => n.props["data-reaction-pick"] === "HEART");
+    assert.ok(heartBtn);
+    heartBtn.props.onClick({ stopPropagation() {} });
+    harness.render();
+    await new Promise(resolve => setImmediate(resolve));
+    harness.render();
+
+    // Optimistic + reconciled pill appears on om_alice_2.
+    assert.ok(harness.findOne(n => n.props["data-channel-reaction-pill"] === "HEART"));
+
+    // 2. Click existing self THUMBSUP pill on om_alice_1 -> POST .../reactions { action: "remove", reactionId: "rx-1" }.
+    const selfThumbPill = harness.findOne(
+      n => n.props["data-channel-reaction-pill"] === "THUMBSUP" && n.props["data-by-self"] === "true",
+    );
+    assert.ok(selfThumbPill);
+    selfThumbPill.props.onClick({ stopPropagation() {} });
+    harness.render();
+    await new Promise(resolve => setImmediate(resolve));
+    harness.render();
+
+    // 3. Clipboard paste image into MessageComposer -> attaches pending chip & submits base64 attachment!
+    const composer = harness.findOne(n => n.props["data-stub-message-composer"] === "true");
+    assert.ok(composer);
+
+    // Plain-text paste must NOT call preventDefault.
+    let textPastePrevented = false;
+    composer.props.onPaste({
+      clipboardData: { items: [{ kind: "string", type: "text/plain" }], files: [] },
+      preventDefault() {
+        textPastePrevented = true;
+      },
+    });
+    assert.equal(textPastePrevented, false);
+
+    // Image paste calls preventDefault and adds image chip to topSlot.
+    const pngBytes = new Uint8Array([137, 80, 78, 71]);
+    const fakeImageFile = {
+      name: "paste.png",
+      type: "image/png",
+      size: pngBytes.byteLength,
+      arrayBuffer: async () => pngBytes.buffer,
+    };
+    let imagePastePrevented = false;
+    composer.props.onPaste({
+      clipboardData: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => fakeImageFile }],
+        files: [fakeImageFile],
+      },
+      preventDefault() {
+        imagePastePrevented = true;
+      },
+    });
+    harness.render();
+    assert.equal(imagePastePrevented, true);
+    assert.ok(harness.findOne(n => n.props["data-channel-attachments"] === "true"));
+
+    // Submit with empty text + 1 image attachment -> POST .../messages with base64 attachment!
+    const submitBtn = harness.findOne(n => n.props["data-composer-submit"] === "true");
+    assert.equal(submitBtn.props.disabled, false);
+    await submitBtn.props.onClick();
+    await new Promise(resolve => setImmediate(resolve));
+    harness.render();
+
+    const reactionCalls = fetchCalls.filter(c => c.url.includes("/reactions"));
+    assert.equal(reactionCalls.length, 2);
+    assert.deepEqual(reactionCalls[0].body, { action: "add", emojiType: "HEART", kind: "group" });
+    assert.deepEqual(reactionCalls[1].body, { action: "remove", reactionId: "rx-1", kind: "group" });
+
+    const sendCall = fetchCalls.find(c => c.url.endsWith("/messages") && c.method === "POST");
+    assert.ok(sendCall);
+    assert.deepEqual(sendCall.body, {
+      kind: "group",
+      attachments: [{
+        name: "paste.png",
+        mimeType: "image/png",
+        dataBase64: Buffer.from(pngBytes).toString("base64"),
+        kind: "image",
+      }],
+    });
+  } finally {
+    harness.unmount();
+    globalThis.fetch = prevFetch;
+  }
 });

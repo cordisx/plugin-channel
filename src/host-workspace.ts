@@ -117,11 +117,13 @@ export interface HostPopoverProps {
 export type HostPopoverComponent = (props: HostPopoverProps) => ReactElement;
 
 export type HostMessageComposerSubmitShortcut = "enter" | "mod-enter";
+export type HostMessageComposerLayout = "stacked" | "auto";
 
 export interface HostMessageComposerProps {
   readonly value: string;
   readonly onValueChange: (value: string) => void;
   readonly onSubmit: () => void | Promise<void>;
+  readonly layout?: HostMessageComposerLayout;
   readonly placeholder?: string;
   readonly "aria-label"?: string;
   readonly "aria-describedby"?: string;
@@ -159,6 +161,64 @@ export interface HostMessageComposerProps {
 export type HostMessageComposerComponent = (props: HostMessageComposerProps) => HostElement;
 export type HostMarkdownViewerComponent = (props: MarkdownViewerProps) => HostElement;
 export type HostSelectComponent = (props: SelectProps) => HostElement;
+
+export interface HostSchemaFormFieldOption {
+  readonly value: string | number | boolean;
+  readonly label: string;
+  readonly description?: string;
+  readonly disabled?: boolean;
+  readonly icon?: string;
+}
+
+export interface HostSchemaFormFieldGroup {
+  readonly id: string;
+  readonly title?: string;
+  readonly description?: string;
+}
+
+export interface HostSchemaFormField {
+  readonly key: string;
+  readonly type: "boolean" | "string" | "number" | "integer" | "enum" | "select" | "radio" | "custom";
+  readonly label: string;
+  readonly description?: string;
+  readonly placeholder?: string;
+  readonly required?: boolean;
+  readonly disabled?: boolean;
+  readonly readOnly?: boolean;
+  readonly defaultValue?: unknown;
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly options?: readonly HostSchemaFormFieldOption[];
+  readonly icon?: string;
+  readonly group?: HostSchemaFormFieldGroup;
+}
+
+export interface HostDeclarativeSchemaFormSnapshot {
+  readonly value: Readonly<Record<string, unknown>>;
+  readonly valid: boolean;
+  readonly issues: readonly { readonly path: readonly string[]; readonly message: string }[];
+}
+
+export interface HostDeclarativeSchemaFormProps {
+  readonly identity: string;
+  readonly fields: readonly HostSchemaFormField[];
+  readonly value: Readonly<Record<string, unknown>>;
+  readonly locale?: string;
+  readonly disabled?: boolean;
+  readonly hideFooter?: boolean;
+  readonly onChange: (snapshot: HostDeclarativeSchemaFormSnapshot) => void;
+  readonly onValidationChange?: (snapshot: HostDeclarativeSchemaFormSnapshot) => void;
+}
+
+export type HostDeclarativeSchemaFormComponent = (props: HostDeclarativeSchemaFormProps) => HostElement;
+
+/** Resolve Host `SchemaForm` when it supports declarative `fields` with `group` cards. */
+export function resolveDeclarativeSchemaForm(): HostDeclarativeSchemaFormComponent | undefined {
+  const candidate = Reflect.get(cordisxUi, "SchemaForm");
+  if (typeof candidate !== "function") return undefined;
+  return candidate as unknown as HostDeclarativeSchemaFormComponent;
+}
 
 function resolveUiExport<T>(name: string): T | undefined {
   const candidate = Reflect.get(cordisxUi, name);

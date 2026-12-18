@@ -91,13 +91,53 @@ const hooks = registerHooks({
           export function IdentityVisual({ size }) {
             return createElement("span", { "data-identity-visual": "true", "data-size": size });
           }
-          export function Select({ value, options = [], onChange, disabled, "aria-label": ariaLabel }) {
+          export function SchemaForm(props) {
+            globalThis.__lastChatSettingsSchemaFormProps = props;
+            const fields = Array.isArray(props.fields) ? props.fields : [];
+            const groups = new Map();
+            for (const field of fields) {
+              const gid = field.group?.id ?? "default";
+              if (!groups.has(gid)) groups.set(gid, { title: field.group?.title, fields: [] });
+              groups.get(gid).fields.push(field);
+            }
             return createElement(
-              "select",
-              { value, disabled, "aria-label": ariaLabel, onChange: event => onChange(event.target.value) },
-              options.map(opt => createElement("option", { key: opt.value, value: opt.value }, opt.label)),
+              "div",
+              {
+                "data-schema-form": props.identity,
+                "data-hide-footer": props.hideFooter ? "true" : "false",
+                "data-has-on-submit": props.onSubmit ? "true" : "false",
+                "data-testid": "chat-settings-schema-form",
+              },
+              [...groups.entries()].map(([gid, group]) =>
+                createElement(
+                  "section",
+                  { key: gid, "data-schema-form-group": gid },
+                  group.title ? createElement("h3", null, group.title) : null,
+                  group.fields.map(field =>
+                    createElement(
+                      "div",
+                      {
+                        key: field.key,
+                        "data-schema-field": field.key,
+                        "data-schema-field-type": field.type,
+                      },
+                      createElement("label", null, field.label),
+                      createElement("input", {
+                        "data-schema-input": field.key,
+                        value: props.value?.[field.key] ?? "",
+                        disabled: props.disabled,
+                        onChange: event => {
+                          const nextVal = { ...(props.value ?? {}), [field.key]: event.target.value };
+                          props.onChange?.({ value: nextVal, valid: true, issues: [] });
+                        },
+                      }),
+                    )
+                  ),
+                )
+              ),
             );
-          }`,
+          }
+          SchemaForm.supportsDeclarativeFields = true;`,
       };
     }
     return next(url, context);
@@ -105,7 +145,12 @@ const hooks = registerHooks({
 });
 
 const settingsApi = await import("../dist/channel-chat-settings-api.js");
-const { ChannelChatSettingsDrawer } = await import("../dist/pages/channel-chat-settings-drawer.js");
+const {
+  buildChatSettingsSchemaFields,
+  ChannelChatSettingsPage,
+  draftToSchemaFormValue,
+  schemaFormValueToDraft,
+} = await import("../dist/pages/channel-chat-settings-page.js");
 const { ChannelChatPane } = await import("../dist/pages/channel-chat-pane.js");
 const { ChannelConversationCatalog } = await import("../dist/conversation-catalog.js");
 hooks.deregister();
@@ -339,7 +384,6 @@ test("settings PATCH builder emits minimal diffs and explicit null clears, and v
   const initialDraft = settingsApi.settingsToDraft(settings);
   assert.equal(settingsApi.buildConversationSettingsPatch(settings, initialDraft, "group"), undefined);
 
-  // Clearing overridden fields back to inherit emits explicit null.
   const clearedPatch = settingsApi.buildConversationSettingsPatch(
     settings,
     {
@@ -361,7 +405,6 @@ test("settings PATCH builder emits minimal diffs and explicit null clears, and v
     policy: { replyMode: null, dispatchMode: "coordinator", wakePrefixes: null },
   });
 
-  // Validation enforces 10..95% threshold and non-negative integer reserveTokens.
   assert.equal(settingsApi.validateConversationSettingsDraft(initialDraft).valid, true);
   assert.equal(
     settingsApi.validateConversationSettingsDraft({ ...initialDraft, thresholdPercent: "5" }).thresholdError,
@@ -381,6 +424,49 @@ test("settings PATCH builder emits minimal diffs and explicit null clears, and v
   );
 });
 
+test("buildChatSettingsSchemaFields builds 3 declarative SchemaForm groups with catalog-aware model field & round-trip draft conversion", () => {
+  const settings = settingsApi.normalizeConversationSettings(sampleRawSettings);
+  assert.ok(settings);
+  const draft = settingsApi.settingsToDraft(settings);
+  const fields = buildChatSettingsSchemaFields(settings, draft, "zh-CN");
+  assert.equal(fields.length, 12);
+  assert.deepEqual(
+    fields.map(f => [f.key, f.type, f.group?.id]),
+    [
+      ["runtime", "select", "runtime"],
+      ["providerId", "select", "runtime"],
+      ["model", "select", "runtime"],
+      ["effort", "select", "runtime"],
+      ["fast", "radio", "runtime"],
+      ["continuationEnabled", "radio", "continuation"],
+      ["thresholdPercent", "integer", "continuation"],
+      ["reserveTokens", "integer", "continuation"],
+      ["autoReply", "radio", "policy"],
+      ["replyMode", "select", "policy"],
+      ["dispatchMode", "select", "policy"],
+      ["wakePrefixes", "string", "policy"],
+    ],
+  );
+  const thresholdField = fields.find(f => f.key === "thresholdPercent");
+  assert.equal(thresholdField?.min, 10);
+  assert.equal(thresholdField?.max, 95);
+  assert.match(thresholdField?.description ?? "", /90%/);
+
+  // Round-trip conversion between draft and SchemaForm value preserves numbers & clears.
+  const formValue = draftToSchemaFormValue(draft);
+  assert.equal(formValue.thresholdPercent, 85);
+  assert.equal(formValue.reserveTokens, 4096);
+  const back = schemaFormValueToDraft({ ...formValue, thresholdPercent: 75, wakePrefixes: "" }, draft);
+  assert.equal(back.thresholdPercent, "75");
+  assert.equal(back.wakePrefixesText, "");
+
+  // When catalog has no models, model field degrades cleanly to type: "string".
+  const noCatalog = { ...settings, catalog: { runtimes: [], providers: [], models: [] } };
+  const fallbackFields = buildChatSettingsSchemaFields(noCatalog, draft, "zh-CN");
+  assert.equal(fallbackFields.find(f => f.key === "model")?.type, "string");
+  assert.equal(fallbackFields.find(f => f.key === "providerId")?.type, "string");
+});
+
 test("fetchChannelConversationSettings and patchChannelConversationSettings call exact Mesh endpoints and handle 404 unsupported", async () => {
   const calls = [];
   const fakeFetch = async (url, init) => {
@@ -389,9 +475,6 @@ test("fetchChannelConversationSettings and patchChannelConversationSettings call
       method: init?.method,
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
     });
-    if (init?.method === "GET") {
-      return { ok: true, status: 200, json: async () => sampleRawSettings };
-    }
     return { ok: true, status: 200, json: async () => sampleRawSettings };
   };
 
@@ -438,29 +521,38 @@ test("fetchChannelConversationSettings and patchChannelConversationSettings call
   assert.equal(unsupportedRes.unsupported, true);
 });
 
-test("ChannelChatSettingsDrawer renders icon-first header, all 4 sections, bound session link, and graceful 404 unsupported notice", () => {
+test("ChannelChatSettingsPage renders full-width Level-2 secondary page with breadcrumb header, SchemaForm (hideFooter), and binding status card", () => {
   const settings = settingsApi.normalizeConversationSettings(sampleRawSettings);
   const html = renderToStaticMarkup(
-    createElement(ChannelChatSettingsDrawer, {
-      open: true,
+    createElement(ChannelChatSettingsPage, {
       locale: "zh-CN",
       node,
       selfNodeId: "node-mac",
       connectionToken: "chm_feishu_1",
       conversation,
       canQueryHttp: true,
-      onClose() {},
+      onBack() {},
       onOpenBotSettings() {},
       onOpenSession() {},
       initialSettings: settings,
     }),
   );
 
-  assert.match(html, /data-channel-chat-settings-drawer="true"/);
-  assert.match(html, /群聊设置 · 架构讨论群/);
+  assert.match(html, /data-channel-chat-settings-page="true"/);
+  assert.match(html, /data-chat-settings-action="back"/);
+  assert.match(html, /data-channel-chat-settings-breadcrumb="true"/);
+  assert.match(html, /架构讨论群/);
+  assert.match(html, /群聊设置/);
   assert.match(html, /data-chat-settings-action="reset"/);
-  assert.match(html, /data-chat-settings-action="close"/);
   assert.match(html, /data-chat-settings-action="save"/);
+
+  // Genuinely rendered via SchemaForm with hideFooter=true and zero duplicate bottom submit.
+  assert.match(html, /data-testid="chat-settings-schema-form"/);
+  assert.match(html, /data-hide-footer="true"/);
+  assert.match(html, /data-has-on-submit="false"/);
+  assert.match(html, /data-schema-form-group="runtime"/);
+  assert.match(html, /data-schema-form-group="continuation"/);
+  assert.match(html, /data-schema-form-group="policy"/);
   assert.match(html, /Runtime 与模型/);
   assert.match(html, /上下文压缩与自动重开/);
   assert.match(html, /回复与调度策略/);
@@ -469,15 +561,14 @@ test("ChannelChatSettingsDrawer renders icon-first header, all 4 sections, bound
   assert.match(html, /编辑机器人连接配置/);
 
   const unsupportedHtml = renderToStaticMarkup(
-    createElement(ChannelChatSettingsDrawer, {
-      open: true,
+    createElement(ChannelChatSettingsPage, {
       locale: "zh-CN",
       node,
       selfNodeId: "node-mac",
       connectionToken: "chm_feishu_1",
       conversation,
       canQueryHttp: true,
-      onClose() {},
+      onBack() {},
       onOpenBotSettings() {},
       onOpenSession() {},
       initialUnsupported: true,
@@ -487,7 +578,7 @@ test("ChannelChatSettingsDrawer renders icon-first header, all 4 sections, bound
   assert.match(unsupportedHtml, /该远端节点版本暂不支持群聊级设置/);
 });
 
-test("clicking Chat Header [⚙️] opens Current Chat Settings drawer instead of Bot Connection Detail, and edits submit exact PATCH payload", async () => {
+test("clicking Chat Header [⚙️] opens full-width Level-2 SchemaForm settings page, [↩] resets, [💾 保存] patches, and [←] returns to chat", async () => {
   const patchPayloads = [];
   const prevFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -555,9 +646,10 @@ test("clicking Chat Header [⚙️] opens Current Chat Settings drawer instead o
 
   try {
     harness.render();
-    assert.equal(harness.findOne(n => n.props["data-channel-chat-settings-drawer"] === "true"), undefined);
+    assert.equal(harness.findOne(n => n.props["data-channel-chat-settings-page"] === "true"), undefined);
+    assert.ok(harness.findOne(n => n.props["data-channel-chat-stage"] === "true"));
 
-    // Clicking Chat Header top-right gear opens the Current Chat Settings drawer (not Bot Connection Detail!).
+    // 1. Click Chat Header [⚙️] -> replaces chat stage with full-width Level-2 settings page.
     const gearBtn = harness.findOne(n => n.props["data-channel-open-chat-settings"] === "true");
     assert.ok(gearBtn);
     gearBtn.props.onClick();
@@ -566,19 +658,31 @@ test("clicking Chat Header [⚙️] opens Current Chat Settings drawer instead o
     harness.render();
 
     assert.equal(botDetailOpened, 0);
-    assert.ok(harness.findOne(n => n.props["data-channel-chat-settings-drawer"] === "true"));
+    assert.ok(harness.findOne(n => n.props["data-channel-chat-settings-page"] === "true"));
+    assert.equal(harness.findOne(n => n.props["data-channel-chat-stage"] === "true"), undefined);
+    assert.ok(harness.findOne(n => n.props["data-testid"] === "chat-settings-schema-form"));
 
-    // Change threshold to 80% and clear wakePrefixes, then click Save.
-    const thresholdInput = harness.findOne(n => n.props["data-settings-field"] === "continuation.thresholdRatio");
+    // 2. Edit via SchemaForm, then click [↩] Reset -> disables Save again.
+    const thresholdInput = harness.findOne(n => n.props["data-schema-input"] === "thresholdPercent");
     assert.ok(thresholdInput);
-    thresholdInput.props.onChange({ target: { value: "80" } });
-    const wakeInput = harness.findOne(n => n.props["data-settings-field"] === "policy.wakePrefixes");
-    assert.ok(wakeInput);
-    wakeInput.props.onChange({ target: { value: "" } });
+    thresholdInput.props.onChange({ target: { value: 78 } });
+    harness.render();
+    assert.equal(harness.findOne(n => n.props["data-chat-settings-action"] === "save")?.props.disabled, false);
+
+    const resetBtn = harness.findOne(n => n.props["data-chat-settings-action"] === "reset");
+    assert.ok(resetBtn);
+    assert.equal(resetBtn.props.disabled, false);
+    resetBtn.props.onClick();
+    harness.render();
+    assert.equal(harness.findOne(n => n.props["data-chat-settings-action"] === "save")?.props.disabled, true);
+
+    // 3. Edit thresholdPercent=80 and clear wakePrefixes via SchemaForm, then click [💾 保存].
+    harness.findOne(n => n.props["data-schema-input"] === "thresholdPercent").props.onChange({ target: { value: 80 } });
+    harness.render();
+    harness.findOne(n => n.props["data-schema-input"] === "wakePrefixes").props.onChange({ target: { value: "" } });
     harness.render();
 
     const saveBtn = harness.findOne(n => n.props["data-chat-settings-action"] === "save");
-    assert.ok(saveBtn);
     assert.equal(saveBtn.props.disabled, false);
     await saveBtn.props.onClick();
     harness.render();
@@ -589,13 +693,25 @@ test("clicking Chat Header [⚙️] opens Current Chat Settings drawer instead o
       policy: { wakePrefixes: null },
     }]);
 
-    // Clicking "编辑机器人连接配置" closes the drawer and delegates to Bot Connection Detail.
-    const botDetailLink = harness.findOne(n => n.props["data-chat-settings-bot-detail"] === "true");
+    // 4. Click [←] Back -> returns cleanly to the chat stage!
+    const backBtn = harness.findOne(n => n.props["data-chat-settings-action"] === "back");
+    assert.ok(backBtn);
+    backBtn.props.onClick();
+    harness.render();
+    assert.equal(harness.findOne(n => n.props["data-channel-chat-settings-page"] === "true"), undefined);
+    assert.ok(harness.findOne(n => n.props["data-channel-chat-stage"] === "true"));
+
+    // 5. Re-open and click "编辑机器人连接配置" -> delegates to Bot Connection Detail.
+    harness.findOne(n => n.props["data-channel-open-chat-settings"] === "true").props.onClick();
+    harness.render();
+    await new Promise(resolve => setImmediate(resolve));
+    harness.render();
+    const botDetailLink = harness.findOne(n => n.props["data-chat-settings-open-bot"] === "true");
     assert.ok(botDetailLink);
     botDetailLink.props.onClick();
     harness.render();
     assert.equal(botDetailOpened, 1);
-    assert.equal(harness.findOne(n => n.props["data-channel-chat-settings-drawer"] === "true"), undefined);
+    assert.equal(harness.findOne(n => n.props["data-channel-chat-settings-page"] === "true"), undefined);
   } finally {
     harness.unmount();
     globalThis.fetch = prevFetch;
