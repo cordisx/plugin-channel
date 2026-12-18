@@ -522,12 +522,17 @@ export function buildAbsoluteDeepLink(relativeUrl: string, origin?: string): str
   return `${base.replace(/\/$/u, "")}${relativeUrl.startsWith("/") ? relativeUrl : `/${relativeUrl}`}`;
 }
 
-/** Determine whether a connection should open directly into Settings instead of IM Chat mode. */
+/**
+ * Determine whether a connection should open directly into Settings instead of IM Chat mode.
+ *
+ * Standalone Web Manager presentation modes (`configurationOnly`, `snapshotOnly`) do not force
+ * Settings mode because the unified `/api/mesh/nodes/...` chat endpoints work independently;
+ * only missing, incomplete, or tenant-pending connections lock Settings mode.
+ */
 export function shouldDefaultToSettingsMode(
   account: Pick<ChannelManagerAccountV3, "configurationState" | "lastErrorCode"> | undefined,
-  options: { readonly snapshotOnly?: boolean; readonly configurationOnly?: boolean } = {},
+  _options: { readonly snapshotOnly?: boolean; readonly configurationOnly?: boolean } = {},
 ): boolean {
-  if (options.snapshotOnly || options.configurationOnly) return true;
   if (!account) return true;
   if (account.configurationState === "incomplete") return true;
   if (account.lastErrorCode === "TENANT_IDENTIFICATION_PENDING") return true;

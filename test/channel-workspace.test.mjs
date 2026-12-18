@@ -457,16 +457,26 @@ test("ChannelList respects explicit connectionToken param and renders clean empt
   }
 });
 
-test("ChannelList enforces read-only snapshot-only and restricted configuration-only detail panes", () => {
+test("ChannelList opens chat mode for ready bots even in configurationOnly/snapshotOnly modes while enforcing restricted settings panes for incomplete bots", () => {
   globalThis.__channelEnableWorkspaceColumns = true;
   try {
     const manager = createManager();
-    const snapshotHtml = renderToStaticMarkup(
+    const readySnapshotHtml = renderToStaticMarkup(
       createElement(ChannelList, basePageProps(manager, { snapshotOnly: true })),
     );
-    assert.match(snapshotHtml, /data-channel-detail-tab="runtime"/);
-    assert.doesNotMatch(snapshotHtml, /data-channel-detail-tabs="true"/);
-    assert.doesNotMatch(snapshotHtml, /data-channel-action=/);
+    assert.match(readySnapshotHtml, /data-channel-pane-mode="chat"/);
+    assert.match(readySnapshotHtml, /data-channel-open-settings="true"/);
+
+    const incompleteSnapshotHtml = renderToStaticMarkup(
+      createElement(
+        ChannelList,
+        basePageProps(manager, { snapshotOnly: true, params: { connectionToken: "conn-lark-2" } }),
+      ),
+    );
+    assert.match(incompleteSnapshotHtml, /data-channel-pane-mode="settings"/);
+    assert.match(incompleteSnapshotHtml, /data-channel-detail-tab="runtime"/);
+    assert.doesNotMatch(incompleteSnapshotHtml, /data-channel-detail-tabs="true"/);
+    assert.doesNotMatch(incompleteSnapshotHtml, /data-channel-action=/);
 
     const configManager = createManager(sampleAccounts, {
       methods: {
@@ -478,14 +488,25 @@ test("ChannelList enforces read-only snapshot-only and restricted configuration-
         mountConnectionConfigurationForm() {},
       },
     });
-    const configHtml = renderToStaticMarkup(
+    const readyConfigHtml = renderToStaticMarkup(
       createElement(ChannelList, basePageProps(configManager, { configurationOnly: true })),
     );
-    assert.match(configHtml, /data-channel-tab="configuration"/);
-    assert.match(configHtml, /data-channel-tab="runtime"/);
-    assert.doesNotMatch(configHtml, /data-channel-tab="logs"/);
-    assert.doesNotMatch(configHtml, /data-channel-tab="sessions"/);
-    assert.doesNotMatch(configHtml, /data-channel-action=/);
+    assert.match(readyConfigHtml, /data-channel-pane-mode="chat"/);
+    assert.match(readyConfigHtml, /data-channel-chat-conversations="true"/);
+    assert.match(readyConfigHtml, /data-channel-open-settings="true"/);
+
+    const incompleteConfigHtml = renderToStaticMarkup(
+      createElement(
+        ChannelList,
+        basePageProps(configManager, { configurationOnly: true, params: { connectionToken: "conn-lark-2" } }),
+      ),
+    );
+    assert.match(incompleteConfigHtml, /data-channel-pane-mode="settings"/);
+    assert.match(incompleteConfigHtml, /data-channel-tab="configuration"/);
+    assert.match(incompleteConfigHtml, /data-channel-tab="runtime"/);
+    assert.doesNotMatch(incompleteConfigHtml, /data-channel-tab="logs"/);
+    assert.doesNotMatch(incompleteConfigHtml, /data-channel-tab="sessions"/);
+    assert.doesNotMatch(incompleteConfigHtml, /data-channel-action=/);
   } finally {
     delete globalThis.__channelEnableWorkspaceColumns;
   }
