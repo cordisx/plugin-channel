@@ -144,16 +144,30 @@ function createPageProps(overrides = {}) {
   };
 }
 
-test("shouldDefaultToSettingsMode opens chat for configured bots and settings for incomplete, tenant-pending, or restricted modes", () => {
+test("shouldDefaultToSettingsMode opens chat for configured bots (including standalone configurationOnly/snapshotOnly) and settings only for missing, incomplete, or tenant-pending accounts", () => {
   assert.equal(chatApi.shouldDefaultToSettingsMode(readyAccount), false);
   assert.equal(chatApi.shouldDefaultToSettingsMode({ ...readyAccount, connectionState: "disabled" }), false);
+  assert.equal(chatApi.shouldDefaultToSettingsMode(readyAccount, { configurationOnly: true }), false);
+  assert.equal(chatApi.shouldDefaultToSettingsMode(readyAccount, { snapshotOnly: true }), false);
   assert.equal(chatApi.shouldDefaultToSettingsMode({ ...readyAccount, configurationState: "incomplete" }), true);
+  assert.equal(
+    chatApi.shouldDefaultToSettingsMode(
+      { ...readyAccount, configurationState: "incomplete" },
+      { configurationOnly: true },
+    ),
+    true,
+  );
   assert.equal(
     chatApi.shouldDefaultToSettingsMode({ ...readyAccount, lastErrorCode: "TENANT_IDENTIFICATION_PENDING" }),
     true,
   );
-  assert.equal(chatApi.shouldDefaultToSettingsMode(readyAccount, { snapshotOnly: true }), true);
-  assert.equal(chatApi.shouldDefaultToSettingsMode(readyAccount, { configurationOnly: true }), true);
+  assert.equal(
+    chatApi.shouldDefaultToSettingsMode(
+      { ...readyAccount, lastErrorCode: "TENANT_IDENTIFICATION_PENDING" },
+      { configurationOnly: true },
+    ),
+    true,
+  );
   assert.equal(chatApi.shouldDefaultToSettingsMode(undefined), true);
 });
 

@@ -119,7 +119,7 @@ export function ChannelList(props: ChannelPageProps) {
     [availableTabs],
   );
   const activeTab = resolveDetailTab(settingsTabs, requestedTab);
-  const forceSettings = shouldDefaultToSettingsMode(selectedAccount, { snapshotOnly, configurationOnly });
+  const forceSettings = shouldDefaultToSettingsMode(selectedAccount);
   const effectivePaneMode: "chat" | "settings" = forceSettings ? "settings" : paneMode;
   const selfNodeId = meshOverview?.selfNodeId ?? devices.find(device => device.isSelf)?.nodeId;
 
