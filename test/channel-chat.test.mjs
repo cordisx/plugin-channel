@@ -81,6 +81,7 @@ const hooks = registerHooks({
 });
 
 const chatApi = await import("../dist/channel-chat-api.js");
+const treeConversations = await import("../dist/channel-tree-conversations.js");
 const { ChannelChatPane } = await import("../dist/pages/channel-chat-pane.js");
 const { ChannelChatContextMenu } = await import("../dist/pages/channel-chat-context-menu.js");
 const { ChannelConversationCatalog } = await import("../dist/conversation-catalog.js");
@@ -452,7 +453,7 @@ test("unified chat API client calls exact Mesh/local endpoints, normalizes sourc
   assert.equal(olderSend.unsupported, true);
 });
 
-test("ChannelChatPane renders split group/DM list, inbound/outbound bubbles, CLI source deep-link, bound AI chips, bot-identity composer, and settings gear", () => {
+test("ChannelChatPane renders full-width chat stream (no middle conversation column), inbound/outbound bubbles, CLI source deep-link, bound AI chips, bot-identity composer, and settings gear", () => {
   const html = renderToStaticMarkup(
     createElement(ChannelChatPane, {
       pageProps: createPageProps(),
@@ -465,29 +466,17 @@ test("ChannelChatPane renders split group/DM list, inbound/outbound bubbles, CLI
       onReturnToList() {},
       onExpandList() {},
       onOpenSettings() {},
-      initialConversations: [
-        {
-          conversationId: "oc_group_1",
-          externalConversationId: "oc_group_1",
-          kind: "group",
-          title: "联调测试群",
-          bindingCount: 2,
-          receivedCount: 12,
-          sentCount: 9,
-          lastActivityAt: "2026-12-18T08:02:00.000Z",
-          lastMessagePreview: "已发布完成",
-        },
-        {
-          conversationId: "ou_dm_2",
-          externalConversationId: "ou_dm_2",
-          kind: "direct",
-          title: "张三",
-          bindingCount: 0,
-          receivedCount: 1,
-          sentCount: 1,
-        },
-      ],
-      initialSelectedConversationId: "oc_group_1",
+      conversation: {
+        conversationId: "oc_group_1",
+        externalConversationId: "oc_group_1",
+        kind: "group",
+        title: "联调测试群",
+        bindingCount: 2,
+        receivedCount: 12,
+        sentCount: 9,
+        lastActivityAt: "2026-12-18T08:02:00.000Z",
+        lastMessagePreview: "已发布完成",
+      },
       initialBindings: [
         {
           bindingToken: "bind-1",
@@ -540,15 +529,13 @@ test("ChannelChatPane renders split group/DM list, inbound/outbound bubbles, CLI
     }),
   );
 
-  // Split IM structure, group/DM rows, bound AI count badge, and zero manual refresh buttons.
+  // Full-width IM chat stage without redundant middle conversation column and zero manual refresh buttons.
   assert.match(html, /data-channel-pane-mode="chat"/);
-  assert.match(html, /data-channel-chat-conversations="true"/);
-  assert.match(html, /data-channel-conversation-row="oc_group_1"/);
-  assert.match(html, /data-channel-conversation-row="ou_dm_2"/);
+  assert.doesNotMatch(html, /data-channel-chat-conversations="true"/);
+  assert.match(html, /data-channel-chat-stage="true"/);
+  assert.match(html, /data-conversation-id="oc_group_1"/);
   assert.match(html, /联调测试群/);
   assert.match(html, /群聊/);
-  assert.match(html, /私聊/);
-  assert.match(html, /2 个会话/);
   assert.doesNotMatch(html, /data-icon="host:refresh"/);
   assert.doesNotMatch(html, /data-icon="refresh"/);
 
@@ -584,7 +571,7 @@ test("ChannelChatPane renders split group/DM list, inbound/outbound bubbles, CLI
   assert.match(html, /data-channel-chat-send="true"/);
 });
 
-test("ChannelChatPane shows friendly upgrade notice for older peer and disables composer when connection is disabled", () => {
+test("ChannelChatPane shows bot identity header + friendly upgrade notice for older peer, and disables composer when connection is disabled", () => {
   const upgradeHtml = renderToStaticMarkup(
     createElement(ChannelChatPane, {
       pageProps: createPageProps(),
@@ -597,10 +584,13 @@ test("ChannelChatPane shows friendly upgrade notice for older peer and disables 
       onReturnToList() {},
       onExpandList() {},
       onOpenSettings() {},
-      initialConversations: [],
-      initialUnsupported: true,
+      conversation: undefined,
+      conversationsUnsupported: true,
     }),
   );
+  assert.match(upgradeHtml, /data-channel-status-indicator="true"/);
+  assert.match(upgradeHtml, /data-channel-device-indicator="true"/);
+  assert.match(upgradeHtml, /CordisX Channel 联调/);
   assert.match(upgradeHtml, /data-channel-chat-upgrade="true"/);
   assert.match(upgradeHtml, /升级当前 Host 或远端节点/);
 
@@ -616,7 +606,7 @@ test("ChannelChatPane shows friendly upgrade notice for older peer and disables 
       onReturnToList() {},
       onExpandList() {},
       onOpenSettings() {},
-      initialConversations: [{
+      conversation: {
         conversationId: "oc_1",
         externalConversationId: "oc_1",
         kind: "group",
@@ -624,8 +614,7 @@ test("ChannelChatPane shows friendly upgrade notice for older peer and disables 
         bindingCount: 0,
         receivedCount: 0,
         sentCount: 0,
-      }],
-      initialSelectedConversationId: "oc_1",
+      },
       initialMessages: [],
     }),
   );
@@ -786,7 +775,7 @@ test("resolveChannelChatTarget waits while meshOverview loads, uses chm_... on s
   );
 });
 
-test("ChannelChatPane waits for meshOverview instead of 404ing nodeId=local/chm1_..., uses chm_... for conversations/messages/bindings, and falls back cleanly on older Hosts", async () => {
+test("useChannelTreeConversations and ChannelChatPane wait for meshOverview instead of 404ing nodeId=local/chm1_..., use chm_... for conversations/messages/bindings, and fall back cleanly on older Hosts", async () => {
   const placeholderNode = { ...localNode, nodeId: "local" };
   const ephemeralAccount = { ...readyAccount, connectionToken: "chm1_browser_only" };
   const resolvedAccount = { ...ephemeralAccount, meshConnectionToken: "chm_deterministic_9" };
@@ -864,29 +853,41 @@ test("ChannelChatPane waits for meshOverview instead of 404ing nodeId=local/chm1
       },
     });
 
-    // 1. Modern Host lifecycle: loading -> resolved with chm_...
-    const modernHarness = createHookHarness(props => ChannelChatPane(props));
-    await modernHarness.settle({
-      pageProps,
-      node: placeholderNode,
-      selfNodeId: "local",
-      account: ephemeralAccount,
+    // 1. Modern Host lifecycle: tree loader waits while meshOverviewLoading, then uses chm_...
+    let latestTreeResult;
+    const treeHarness = createHookHarness(props => {
+      latestTreeResult = treeConversations.useChannelTreeConversations(props);
+    });
+    await treeHarness.settle({
+      devices: [{ ...placeholderNode, accounts: [ephemeralAccount] }],
+      expandedBotKeys: ["local::chm1_browser_only"],
       meshOverviewLoading: true,
-      groupedByDevice: false,
-      narrow: false,
-      listCollapsed: false,
-      onReturnToList() {},
-      onExpandList() {},
-      onOpenSettings() {},
+      manager: pageProps.manager,
     });
     assert.deepEqual(fetchUrls, []);
     assert.deepEqual(localPageCalls, []);
+    assert.equal(latestTreeResult.conversationsByBot["local::chm1_browser_only"]?.loading, true);
 
-    await modernHarness.settle({
+    const resolvedNode = { ...localNode, nodeId: "node-mac", accounts: [resolvedAccount] };
+    await treeHarness.settle({
+      devices: [resolvedNode],
+      expandedBotKeys: ["node-mac::chm1_browser_only"],
+      meshOverviewLoading: false,
+      manager: pageProps.manager,
+    });
+    treeHarness.unmount();
+
+    const loadedConversation = latestTreeResult.conversationsByBot["node-mac::chm1_browser_only"]?.items[0];
+    assert.equal(loadedConversation?.conversationId, "oc_chat_1");
+
+    // ChannelChatPane loads messages & bindings for the selected tree conversation using chm_...
+    const paneHarness = createHookHarness(props => ChannelChatPane(props));
+    await paneHarness.settle({
       pageProps,
-      node: { ...localNode, nodeId: "node-mac", accounts: [resolvedAccount] },
+      node: resolvedNode,
       selfNodeId: "node-mac",
       account: resolvedAccount,
+      conversation: loadedConversation,
       meshOverviewLoading: false,
       groupedByDevice: false,
       narrow: false,
@@ -895,7 +896,7 @@ test("ChannelChatPane waits for meshOverview instead of 404ing nodeId=local/chm1
       onExpandList() {},
       onOpenSettings() {},
     });
-    modernHarness.unmount();
+    paneHarness.unmount();
 
     assert.equal(fetchUrls.length, 3);
     assert.ok(
@@ -921,25 +922,24 @@ test("ChannelChatPane waits for meshOverview instead of 404ing nodeId=local/chm1
 
     // 2. Older Host fallback: meshOverview finishes unavailable -> zero HTTP 404s, calls local conversationPage(chm1_...).
     fetchUrls.length = 0;
-    const legacyHarness = createHookHarness(props => ChannelChatPane(props));
-    await legacyHarness.settle({
-      pageProps,
-      node: placeholderNode,
-      selfNodeId: "local",
-      account: ephemeralAccount,
-      meshOverviewLoading: false,
-      groupedByDevice: false,
-      narrow: false,
-      listCollapsed: false,
-      onReturnToList() {},
-      onExpandList() {},
-      onOpenSettings() {},
+    const legacyTreeHarness = createHookHarness(props => {
+      latestTreeResult = treeConversations.useChannelTreeConversations(props);
     });
-    legacyHarness.unmount();
+    await legacyTreeHarness.settle({
+      devices: [{ ...placeholderNode, accounts: [ephemeralAccount] }],
+      expandedBotKeys: ["local::chm1_browser_only"],
+      meshOverviewLoading: false,
+      manager: pageProps.manager,
+    });
+    legacyTreeHarness.unmount();
 
     assert.deepEqual(fetchUrls, []);
     assert.equal(localPageCalls.length, 1);
     assert.equal(localPageCalls[0].connectionToken, "chm1_browser_only");
+    assert.equal(
+      latestTreeResult.conversationsByBot["local::chm1_browser_only"]?.items[0]?.title,
+      "旧版 Host 本地群",
+    );
   } finally {
     globalThis.fetch = prevFetch;
   }

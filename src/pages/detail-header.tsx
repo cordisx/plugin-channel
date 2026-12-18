@@ -1,5 +1,5 @@
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
-import { useMemo } from "cordisx/react";
+import { type ReactNode, useMemo } from "cordisx/react";
 import { Button, Icon, IdentityVisual } from "cordisx/ui";
 import type { DetailFormActions } from "../connection-form-actions.js";
 import { resolveIconButton } from "../host-workspace.js";
@@ -9,6 +9,68 @@ import { stateLabel } from "../model.js";
 import { channelPlatformIcon } from "../platform-icons.js";
 import { platformLabel } from "../presentation.js";
 import { connectionStatusTone } from "../workspace-model.js";
+
+/** Crisp 16x16 Lucide Power glyph aligned to CordisX 1.75 stroke weight for connection enable/disable. */
+function ConnectionPowerIcon({ className = "cxc-toolbar-icon" }: { readonly className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      data-action-glyph="power"
+      aria-hidden="true"
+    >
+      <path d="M12 2v10" />
+      <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+    </svg>
+  );
+}
+
+/** Standard 32x32 icon-only ghost header action button with accessible tooltip. */
+export function DetailHeaderIconAction({
+  icon,
+  label,
+  disabled,
+  dataAttributes,
+  onClick,
+}: {
+  readonly icon: ReactNode;
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly dataAttributes?: Readonly<Record<string, string | undefined>>;
+  readonly onClick: () => void;
+}) {
+  const HostIconButton = useMemo(() => resolveIconButton(), []);
+  if (HostIconButton) {
+    return (
+      <HostIconButton
+        icon={icon}
+        label={label}
+        title={label}
+        {...(disabled ? { disabled: true } : {})}
+        {...dataAttributes}
+        onClick={onClick}
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="cxc-detail-icon-btn"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      {...dataAttributes}
+      onClick={onClick}
+    >
+      {icon}
+    </button>
+  );
+}
 
 export function detailStatusTooltip(
   account: Pick<ChannelManagerAccountV4, "adapterKind" | "connectionState" | "configurationState" | "lastErrorCode">,
@@ -107,16 +169,12 @@ export function DetailBackToChatButton({
 }) {
   const label = copy(locale, "chat.back-to-chat");
   return (
-    <Button
-      variant="ghost"
-      className="cxc-detail-back-to-chat-btn"
-      data-channel-back-to-chat="true"
-      aria-label={label}
+    <DetailHeaderIconAction
+      icon={<Icon name="host:back" className="cxc-toolbar-icon" />}
+      label={label}
+      dataAttributes={{ "data-channel-back-to-chat": "true" }}
       onClick={onBackToChat}
-    >
-      <Icon name="host:back" className="cxc-detail-header-btn-icon" />
-      <span>{label}</span>
-    </Button>
+    />
   );
 }
 
@@ -194,15 +252,13 @@ export function DetailHeaderActions({
     <div className="cxc-detail-header-actions" data-channel-detail-actions="true">
       {canToggle
         ? (
-          <Button
-            variant="secondary"
-            className="cxc-detail-header-btn"
+          <DetailHeaderIconAction
+            icon={<ConnectionPowerIcon className="cxc-toolbar-icon" />}
+            label={copy(locale, toggleOp)}
             disabled={toggleBusy}
-            data-channel-action={toggleOp}
+            dataAttributes={{ "data-channel-action": toggleOp }}
             onClick={onToggle}
-          >
-            {copy(locale, toggleOp)}
-          </Button>
+          />
         )
         : null}
       {canToggle && formActions !== undefined
@@ -211,16 +267,13 @@ export function DetailHeaderActions({
       {formActions !== undefined
         ? (
           <>
-            <Button
-              variant="secondary"
-              className="cxc-detail-header-btn"
+            <DetailHeaderIconAction
+              icon={<Icon name="reset" className="cxc-toolbar-icon" />}
+              label={copy(locale, "configuration.reset")}
               disabled={!formActions.canReset || formActions.busy}
-              data-channel-form-action="reset"
+              dataAttributes={{ "data-channel-form-action": "reset" }}
               onClick={formActions.onReset}
-            >
-              <Icon name="reset" className="cxc-detail-header-btn-icon" />
-              <span>{copy(locale, "configuration.reset")}</span>
-            </Button>
+            />
             <Button
               variant="primary"
               className="cxc-detail-header-btn"

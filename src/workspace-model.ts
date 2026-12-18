@@ -38,10 +38,12 @@ export const CHANNEL_STATE_FILTER_OPTIONS = [
 
 const SELECTION_STORAGE_KEY = "cordisx.channel.workspace.selection/v1";
 const COLLAPSED_DEVICES_STORAGE_KEY = "cordisx.channel.workspace.collapsed-devices/v1";
+export const HIDDEN_NODES_STORAGE_KEY = "cordisx:channel:hidden-nodes:v1";
 
 export interface StoredChannelSelection {
   readonly nodeId?: string;
   readonly connectionToken?: string;
+  readonly conversationId?: string;
   readonly tab?: ChannelDetailTab;
 }
 
@@ -56,6 +58,15 @@ export function selectionKey(nodeId: string, connectionToken: string): string {
 
 export function shouldGroupByDevice(nodes: readonly Pick<MeshChannelNode, "nodeId">[]): boolean {
   return nodes.length >= 2;
+}
+
+export function filterVisibleDeviceNodes<T extends Pick<MeshChannelNode, "nodeId">>(
+  nodes: readonly T[],
+  hiddenNodeIds: readonly string[],
+): readonly T[] {
+  if (hiddenNodeIds.length === 0) return nodes;
+  const hidden = new Set(hiddenNodeIds);
+  return nodes.filter(node => !hidden.has(node.nodeId));
 }
 
 export function resolveSelectedDeviceConnection(
@@ -264,11 +275,15 @@ export function readStoredSelection(storage?: Pick<Storage, "getItem"> | null): 
     const connectionToken = typeof Reflect.get(parsed, "connectionToken") === "string"
       ? (Reflect.get(parsed, "connectionToken") as string)
       : undefined;
+    const conversationId = typeof Reflect.get(parsed, "conversationId") === "string"
+      ? (Reflect.get(parsed, "conversationId") as string)
+      : undefined;
     const rawTab: unknown = Reflect.get(parsed, "tab");
     const tab = isDetailTab(rawTab) ? rawTab : undefined;
     return {
       ...(nodeId === undefined ? {} : { nodeId }),
       ...(connectionToken === undefined ? {} : { connectionToken }),
+      ...(conversationId === undefined ? {} : { conversationId }),
       ...(tab === undefined ? {} : { tab }),
     };
   } catch {
@@ -318,6 +333,50 @@ export function writeCollapsedDevices(
       if (value) compacted[key] = true;
     }
     target?.setItem(COLLAPSED_DEVICES_STORAGE_KEY, JSON.stringify(compacted));
+  } catch {
+    // Ignore storage unavailability in private/sandboxed environments.
+  }
+}
+
+export function readHiddenNodeIds(storage?: Pick<Storage, "getItem"> | null): readonly string[] {
+  try {
+    const target = storage ?? (typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null);
+    const raw = target?.getItem(HIDDEN_NODES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (trimmed !== "" && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        result.push(trimmed);
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export function writeHiddenNodeIds(
+  nodeIds: readonly string[],
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const target = storage ?? (typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null);
+    const compacted: string[] = [];
+    const seen = new Set<string>();
+    for (const item of nodeIds) {
+      const trimmed = item.trim();
+      if (trimmed !== "" && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        compacted.push(trimmed);
+      }
+    }
+    target?.setItem(HIDDEN_NODES_STORAGE_KEY, JSON.stringify(compacted));
   } catch {
     // Ignore storage unavailability in private/sandboxed environments.
   }

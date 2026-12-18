@@ -260,8 +260,8 @@
   pointer-events: none;
 }
 
-.cxc-channel-leaf:hover .cxc-tree-status-dot,
-.cxc-channel-leaf[data-selected="true"] .cxc-tree-status-dot {
+.cxc-channel-bot-group:hover .cxc-tree-status-dot,
+.cxc-channel-bot-group[data-selected="true"] .cxc-tree-status-dot {
   box-shadow: 0 0 0 1.5px var(--cx-surface-raised, var(--cx-surface, canvas));
 }
 
@@ -287,20 +287,6 @@
 .cxc-tree-status-dot[data-online="false"],
 .cxc-tree-status-dot[data-tone="inactive"] {
   background: radial-gradient(circle at 35% 35%, #cbd5e1, #94a3b8 78%);
-}
-
-.cxc-tree-group-add-btn {
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  min-height: 24px;
-  border-radius: 6px;
-}
-
-.cxc-tree-action-icon {
-  width: 14px;
-  height: 14px;
-  font-size: 14px;
 }
 
 .cxc-tree-group-empty {
@@ -488,9 +474,9 @@
 
 .cxc-detail-header-btn-icon {
   display: block;
-  width: 14px;
-  height: 14px;
-  font-size: 14px;
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
   flex-shrink: 0;
 }
 

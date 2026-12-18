@@ -1,18 +1,12 @@
 import type { ChannelManagerV10 } from "@cordisx/protocol/channel-manager/v10";
 import { useCallback, useEffect, useMemo, useRef, useState } from "cordisx/react";
-import { Button, EmptyState, SearchField } from "cordisx/ui";
-import { DEFAULT_AUTO_REVALIDATE_INTERVAL_MS, useAutoRevalidate } from "../auto-revalidate.js";
+import { useAutoRevalidate } from "../auto-revalidate.js";
 import {
   buildAbsoluteDeepLink,
   fetchChannelBindings,
-  fetchChannelConversations,
   fetchChannelMessages,
-  filterChatConversations,
-  formatCopy,
-  formatRelativeChatTime,
   mapLocalActivityMessage,
   mapLocalBindingItem,
-  mapLocalConversationItem,
   mergeChatMessages,
   type MeshChannelBindingItem,
   type MeshChannelConversationItem,
@@ -24,8 +18,7 @@ import { copy, type CopyKey } from "../locales.js";
 import type { MeshChannelAccount, MeshChannelNode } from "../mesh-channels.js";
 import type { ChannelPageProps } from "../page-types.js";
 import { connectionDisplayName } from "../workspace-model.js";
-import { ChannelChatStream, ConversationAvatar } from "./channel-chat-stream.js";
-import { DetailAccountAvatar, DetailDeviceIndicator, DetailLeadingNavButton } from "./detail-header.js";
+import { type ChannelChatEmptyStateKind, ChannelChatStream } from "./channel-chat-stream.js";
 
 const CHAT_MESSAGE_REVALIDATE_MS = 7_000;
 
@@ -34,25 +27,24 @@ export interface ChannelChatPaneProps {
   readonly node: MeshChannelNode;
   readonly selfNodeId?: string | undefined;
   readonly account: MeshChannelAccount;
-  readonly meshOverviewLoading?: boolean;
+  readonly conversation?: MeshChannelConversationItem | undefined;
+  readonly conversationsLoading?: boolean | undefined;
+  readonly conversationsFailed?: boolean | undefined;
+  readonly conversationsUnsupported?: boolean | undefined;
+  readonly usingLocalFallback?: boolean | undefined;
+  readonly hasAnyConversations?: boolean | undefined;
+  readonly meshOverviewLoading?: boolean | undefined;
   readonly groupedByDevice: boolean;
   readonly narrow: boolean;
   readonly listCollapsed: boolean;
   readonly onReturnToList: () => void;
   readonly onExpandList: () => void;
   readonly onOpenSettings: () => void;
+  readonly onRetryConversations?: (() => void) | undefined;
+  readonly onMessageSent?: (() => void) | undefined;
   /** Optional pre-populated state for deterministic SSR / unit tests. */
-  readonly initialConversations?: readonly MeshChannelConversationItem[];
-  readonly initialSelectedConversationId?: string;
-  readonly initialMessages?: readonly MeshChannelMessageItem[];
-  readonly initialBindings?: readonly MeshChannelBindingItem[];
-  readonly initialUnsupported?: boolean;
-}
-
-function initialCompactChatLayout(): boolean {
-  if (typeof window === "undefined") return false;
-  if (typeof window.matchMedia === "function") return window.matchMedia("(max-width: 960px)").matches;
-  return window.innerWidth > 0 && window.innerWidth <= 960;
+  readonly initialMessages?: readonly MeshChannelMessageItem[] | undefined;
+  readonly initialBindings?: readonly MeshChannelBindingItem[] | undefined;
 }
 
 export function ChannelChatPane({
@@ -60,6 +52,12 @@ export function ChannelChatPane({
   node,
   selfNodeId,
   account,
+  conversation,
+  conversationsLoading = false,
+  conversationsFailed = false,
+  conversationsUnsupported = false,
+  usingLocalFallback = false,
+  hasAnyConversations = false,
   meshOverviewLoading = false,
   groupedByDevice,
   narrow,
@@ -67,15 +65,14 @@ export function ChannelChatPane({
   onReturnToList,
   onExpandList,
   onOpenSettings,
-  initialConversations,
-  initialSelectedConversationId,
+  onRetryConversations,
+  onMessageSent,
   initialMessages,
   initialBindings,
-  initialUnsupported = false,
 }: ChannelChatPaneProps) {
   const { locale, manager } = pageProps;
   const localManager = manager as Partial<ChannelManagerV10>;
-  const hasLocalFallback = node.isSelf && typeof localManager.conversationPage === "function";
+  const hasLocalFallback = node.isSelf && typeof localManager.conversationActivity === "function";
   const botDisplayName = connectionDisplayName(account, locale);
   const needsMeshResolution = node.isSelf
     && (node.nodeId === "local"
@@ -99,19 +96,6 @@ export function ChannelChatPane({
     : chatTarget.mode;
   const connectionKey = `${node.nodeId}::${account.connectionToken}::${chatTargetKey}`;
 
-  const [conversations, setConversations] = useState<readonly MeshChannelConversationItem[]>(
-    () => initialConversations ?? [],
-  );
-  const [conversationsCursor, setConversationsCursor] = useState<string | undefined>(undefined);
-  const [conversationsLoading, setConversationsLoading] = useState(false);
-  const [conversationsFailed, setConversationsFailed] = useState(false);
-  const [conversationsUnsupported, setConversationsUnsupported] = useState(initialUnsupported);
-  const [usingLocalFallback, setUsingLocalFallback] = useState(false);
-  const [query, setQuery] = useState("");
-  const [selectedConversationId, setSelectedConversationId] = useState<string | undefined>(
-    () => initialSelectedConversationId ?? initialConversations?.[0]?.conversationId,
-  );
-
   const [messages, setMessages] = useState<readonly MeshChannelMessageItem[]>(() => initialMessages ?? []);
   const [messagesCursor, setMessagesCursor] = useState<string | undefined>(undefined);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -121,163 +105,18 @@ export function ChannelChatPane({
   const [sending, setSending] = useState(false);
   const [sendUnsupported, setSendUnsupported] = useState(false);
 
-  const [compactChat, setCompactChat] = useState<boolean>(initialCompactChatLayout);
-  const [mobileShowStream, setMobileShowStream] = useState<boolean>(
-    () => Boolean(initialSelectedConversationId || initialConversations?.[0]),
-  );
-
-  const convRequestRef = useRef<AbortController | undefined>(undefined);
   const msgRequestRef = useRef<AbortController | undefined>(undefined);
   const bindRequestRef = useRef<AbortController | undefined>(undefined);
-  const convInFlightRef = useRef(false);
   const msgInFlightRef = useRef(false);
   const optimisticSeqRef = useRef(0);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(max-width: 960px)");
-    const sync = () => setCompactChat(media.matches);
-    sync();
-    media.addEventListener?.("change", sync);
-    return () => media.removeEventListener?.("change", sync);
-  }, []);
+  const initialConversationIdRef = useRef(conversation?.conversationId);
 
   const canQueryNode = node.isSelf || node.online;
-  const awaitingMeshOverview = initialConversations === undefined && chatTarget.mode === "awaiting-mesh";
-  const canQueryConversations = chatTarget.mode === "http" || chatTarget.mode === "local-fallback";
-
-  const loadLocalConversations = useCallback(async (
-    cursor: string | undefined,
-    signal: AbortSignal,
-  ): Promise<boolean> => {
-    if (!hasLocalFallback || typeof localManager.conversationPage !== "function") return false;
-    const localPage = await localManager.conversationPage({
-      connectionToken: account.connectionToken,
-      limit: 50,
-      ...(cursor === undefined ? {} : { afterCursor: cursor }),
-    }, signal);
-    if (signal.aborted) return true;
-    const mapped = localPage.conversations.map(mapLocalConversationItem);
-    setUsingLocalFallback(true);
-    setConversationsUnsupported(false);
-    setConversations(current =>
-      cursor
-        ? [...new Map([...current, ...mapped].map(item => [item.conversationId, item])).values()]
-        : mapped
-    );
-    setConversationsCursor(localPage.nextCursor);
-    setConversationsFailed(false);
-    return true;
-  }, [hasLocalFallback, localManager, account.connectionToken]);
-
-  const loadConversations = useCallback(async (cursor?: string, silent = false) => {
-    if (chatTarget.mode === "offline" || chatTarget.mode === "awaiting-mesh") return;
-    if (silent && convInFlightRef.current) return;
-    if (!silent) convRequestRef.current?.abort();
-    const controller = new AbortController();
-    convRequestRef.current = controller;
-    convInFlightRef.current = true;
-    if (!silent) setConversationsLoading(true);
-    try {
-      if (chatTarget.mode === "local-fallback") {
-        const loaded = await loadLocalConversations(cursor, controller.signal);
-        if (!controller.signal.aborted && !loaded) {
-          setConversationsUnsupported(true);
-          setConversations([]);
-          setConversationsCursor(undefined);
-          setConversationsFailed(false);
-        }
-        return;
-      }
-      const page = await fetchChannelConversations(chatTarget.nodeId, chatTarget.connectionToken, {
-        limit: 30,
-        ...(cursor === undefined ? {} : { cursor }),
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      if (page.unsupported) {
-        const loaded = await loadLocalConversations(cursor, controller.signal);
-        if (controller.signal.aborted) return;
-        if (!loaded) {
-          setConversationsUnsupported(true);
-          setConversations([]);
-          setConversationsCursor(undefined);
-          setConversationsFailed(false);
-        }
-        return;
-      }
-      setUsingLocalFallback(false);
-      setConversationsUnsupported(false);
-      setConversations(current =>
-        cursor
-          ? [...new Map([...current, ...page.items].map(item => [item.conversationId, item])).values()]
-          : page.items
-      );
-      setConversationsCursor(page.nextCursor);
-      setConversationsFailed(false);
-    } catch {
-      if (!controller.signal.aborted && !silent) setConversationsFailed(true);
-    } finally {
-      if (convRequestRef.current === controller) {
-        convInFlightRef.current = false;
-        if (!silent) setConversationsLoading(false);
-      }
-    }
-  }, [chatTarget, loadLocalConversations]);
-
-  // Reset state cleanly when switching connections.
-  useEffect(() => {
-    convRequestRef.current?.abort();
-    msgRequestRef.current?.abort();
-    bindRequestRef.current?.abort();
-    convInFlightRef.current = false;
-    msgInFlightRef.current = false;
-    setQuery("");
-    setConversationsCursor(undefined);
-    setConversationsFailed(false);
-    setConversationsUnsupported(initialUnsupported);
-    setUsingLocalFallback(false);
-    setSendUnsupported(false);
-    setMessages([]);
-    setMessagesCursor(undefined);
-    setMessagesFailed(false);
-    setBindings([]);
-    if (initialConversations === undefined) {
-      setConversations([]);
-      setSelectedConversationId(undefined);
-      if (canQueryConversations) void loadConversations();
-    }
-    return () => {
-      convRequestRef.current?.abort();
-      msgRequestRef.current?.abort();
-      bindRequestRef.current?.abort();
-    };
-  }, [connectionKey, canQueryConversations, loadConversations]);
-
-  useAutoRevalidate(
-    canQueryConversations && !conversationsUnsupported && initialConversations === undefined,
-    () => void loadConversations(undefined, true),
-    { intervalMs: DEFAULT_AUTO_REVALIDATE_INTERVAL_MS, revalidateOnMount: false },
-  );
-
-  // Auto-select first conversation when none is selected or the previous selection disappeared.
-  useEffect(() => {
-    if (conversations.length === 0) {
-      if (selectedConversationId !== undefined) setSelectedConversationId(undefined);
-      return;
-    }
-    if (!selectedConversationId || !conversations.some(item => item.conversationId === selectedConversationId)) {
-      setSelectedConversationId(conversations[0]!.conversationId);
-    }
-  }, [conversations, selectedConversationId]);
-
-  const activeConversation = useMemo(
-    () => conversations.find(item => item.conversationId === selectedConversationId),
-    [conversations, selectedConversationId],
-  );
+  const awaitingMeshOverview = chatTarget.mode === "awaiting-mesh";
+  const canQueryMessages = chatTarget.mode === "http" || chatTarget.mode === "local-fallback";
 
   const loadMessages = useCallback(async (
-    conversation: MeshChannelConversationItem,
+    targetConversation: MeshChannelConversationItem,
     options: { readonly cursor?: string; readonly silent?: boolean } = {},
   ) => {
     if (chatTarget.mode === "offline" || chatTarget.mode === "awaiting-mesh") return;
@@ -296,9 +135,9 @@ export function ChannelChatPane({
         const page = await fetchChannelMessages(
           chatTarget.nodeId,
           chatTarget.connectionToken,
-          conversation.conversationId,
+          targetConversation.conversationId,
           {
-            kind: conversation.kind,
+            kind: targetConversation.kind,
             limit: 40,
             ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
             source: "auto",
@@ -315,11 +154,11 @@ export function ChannelChatPane({
       }
       if (
         hasLocalFallback
-        && conversation.localConversationToken
+        && targetConversation.localConversationToken
         && typeof localManager.conversationActivity === "function"
       ) {
         const page = await localManager.conversationActivity({
-          conversationToken: conversation.localConversationToken,
+          conversationToken: targetConversation.localConversationToken,
           limit: 40,
           ...(options.cursor === undefined ? {} : { afterCursor: options.cursor }),
         }, controller.signal);
@@ -345,7 +184,7 @@ export function ChannelChatPane({
     }
   }, [chatTarget, usingLocalFallback, hasLocalFallback, localManager]);
 
-  const loadBindings = useCallback(async (conversation: MeshChannelConversationItem) => {
+  const loadBindings = useCallback(async (targetConversation: MeshChannelConversationItem) => {
     if (chatTarget.mode === "offline" || chatTarget.mode === "awaiting-mesh") return;
     bindRequestRef.current?.abort();
     const controller = new AbortController();
@@ -355,8 +194,8 @@ export function ChannelChatPane({
         const page = await fetchChannelBindings(
           chatTarget.nodeId,
           chatTarget.connectionToken,
-          conversation.conversationId,
-          { kind: conversation.kind, signal: controller.signal },
+          targetConversation.conversationId,
+          { kind: targetConversation.kind, signal: controller.signal },
         );
         if (controller.signal.aborted) return;
         if (!page.unsupported) {
@@ -366,11 +205,11 @@ export function ChannelChatPane({
       }
       if (
         hasLocalFallback
-        && conversation.localConversationToken
+        && targetConversation.localConversationToken
         && typeof localManager.conversationBindings === "function"
       ) {
         const page = await localManager.conversationBindings({
-          conversationToken: conversation.localConversationToken,
+          conversationToken: targetConversation.localConversationToken,
           limit: 20,
         }, controller.signal);
         if (controller.signal.aborted) return;
@@ -384,31 +223,41 @@ export function ChannelChatPane({
   }, [chatTarget, usingLocalFallback, hasLocalFallback, localManager]);
 
   useEffect(() => {
-    if (!activeConversation) {
+    setSendUnsupported(false);
+  }, [connectionKey]);
+
+  useEffect(() => {
+    if (!conversation) {
+      msgRequestRef.current?.abort();
+      bindRequestRef.current?.abort();
+      msgInFlightRef.current = false;
       setMessages([]);
       setMessagesCursor(undefined);
+      setMessagesFailed(false);
       setBindings([]);
       return;
     }
-    if (initialMessages !== undefined && activeConversation.conversationId === initialSelectedConversationId) {
+    if (initialMessages !== undefined && conversation.conversationId === initialConversationIdRef.current) {
       return;
     }
     setMessages([]);
     setMessagesCursor(undefined);
     setMessagesFailed(false);
     setBindings([]);
-    void loadMessages(activeConversation);
-    void loadBindings(activeConversation);
+    if (canQueryMessages) {
+      void loadMessages(conversation);
+      void loadBindings(conversation);
+    }
     return () => {
       msgRequestRef.current?.abort();
       bindRequestRef.current?.abort();
     };
-  }, [activeConversation?.conversationId, connectionKey, loadMessages, loadBindings]);
+  }, [conversation?.conversationId, connectionKey, canQueryMessages, loadMessages, loadBindings, initialMessages]);
 
   useAutoRevalidate(
-    Boolean(activeConversation && canQueryConversations && !conversationsUnsupported && initialMessages === undefined),
+    Boolean(conversation && canQueryMessages && !conversationsUnsupported && initialMessages === undefined),
     () => {
-      if (activeConversation) void loadMessages(activeConversation, { silent: true });
+      if (conversation) void loadMessages(conversation, { silent: true });
     },
     { intervalMs: CHAT_MESSAGE_REVALIDATE_MS, revalidateOnMount: false },
   );
@@ -418,7 +267,7 @@ export function ChannelChatPane({
     replyToMessageId?: string,
     replaceOptimisticId?: string,
   ): Promise<boolean> => {
-    if (!activeConversation || chatTarget.mode !== "http") return false;
+    if (!conversation || chatTarget.mode !== "http") return false;
     const optimisticId = replaceOptimisticId ?? `optimistic-${++optimisticSeqRef.current}-${Date.now()}`;
     const nowIso = new Date().toISOString();
     const optimisticMessage: MeshChannelMessageItem = {
@@ -442,9 +291,9 @@ export function ChannelChatPane({
       const result = await sendChannelMessage(
         chatTarget.nodeId,
         chatTarget.connectionToken,
-        activeConversation.conversationId,
+        conversation.conversationId,
         {
-          kind: activeConversation.kind,
+          kind: conversation.kind,
           text,
           ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
         },
@@ -465,8 +314,8 @@ export function ChannelChatPane({
           const withoutOptimistic = current.filter(item => item.messageId !== optimisticId);
           return mergeChatMessages(withoutOptimistic, [confirmed], "append");
         });
-        void loadMessages(activeConversation, { silent: true });
-        void loadConversations(undefined, true);
+        void loadMessages(conversation, { silent: true });
+        onMessageSent?.();
         return true;
       }
       if (result.unsupported) setSendUnsupported(true);
@@ -485,12 +334,12 @@ export function ChannelChatPane({
       setSending(false);
     }
   }, [
-    activeConversation,
+    conversation,
     botDisplayName,
     chatTarget,
     locale,
     loadMessages,
-    loadConversations,
+    onMessageSent,
   ]);
 
   const handleOpenSession = useCallback((deepLinkUrl: string | undefined, bindingToken: string | undefined) => {
@@ -547,11 +396,6 @@ export function ChannelChatPane({
     });
   }, [locale, pageProps.notifications]);
 
-  const filteredConversations = useMemo(
-    () => filterChatConversations(conversations, query, locale),
-    [conversations, query, locale],
-  );
-
   const sendDisabledReason: CopyKey | undefined = !node.online && !node.isSelf
     ? "chat.composer.offline"
     : account.connectionState === "disabled" || account.connectionState === "stopped"
@@ -559,187 +403,39 @@ export function ChannelChatPane({
     : usingLocalFallback || chatTarget.mode === "local-fallback" || sendUnsupported || conversationsUnsupported
     ? "chat.composer.unsupported"
     : undefined;
-  const sendEnabled = sendDisabledReason === undefined && activeConversation !== undefined
+  const sendEnabled = sendDisabledReason === undefined && conversation !== undefined
     && chatTarget.mode === "http";
-  const isConversationsLoading = conversationsLoading || awaitingMeshOverview;
 
-  const leadingNav = narrow || listCollapsed
-    ? (
-      <DetailLeadingNavButton
-        locale={locale}
-        narrow={narrow}
-        listCollapsed={listCollapsed}
-        onReturnToList={onReturnToList}
-        onExpandList={onExpandList}
-      />
-    )
-    : null;
+  const emptyStateKind: ChannelChatEmptyStateKind = !canQueryNode
+    ? "offline"
+    : conversationsUnsupported
+    ? "unsupported"
+    : conversationsLoading || awaitingMeshOverview
+    ? "loading"
+    : conversationsFailed
+    ? "failed"
+    : hasAnyConversations
+    ? "select"
+    : "empty";
 
   return (
     <main
       className="cxc-detail-main cxc-chat-workspace"
-      aria-label={botDisplayName}
+      aria-label={conversation?.title ?? botDisplayName}
       data-channel-detail-pane={account.connectionToken}
       data-channel-detail-node={node.nodeId}
       data-channel-detail-remote={node.isSelf ? undefined : "true"}
       data-channel-pane-mode="chat"
-      data-compact-chat={compactChat ? "true" : undefined}
-      data-mobile-chat-view={compactChat ? (mobileShowStream ? "stream" : "list") : undefined}
     >
-      <aside
-        className="cxc-chat-conv-column"
-        aria-label={copy(locale, "conversations")}
-        data-channel-chat-conversations="true"
-      >
-        <header className="cxc-detail-header cxc-chat-conv-header">
-          <div className="cxc-detail-header-leading">
-            {leadingNav}
-            <DetailAccountAvatar account={account} locale={locale} />
-            <div className="cxc-detail-header-identity">
-              <h2 className="cxc-detail-title">{botDisplayName}</h2>
-              {groupedByDevice ? <DetailDeviceIndicator node={node} locale={locale} /> : null}
-            </div>
-          </div>
-        </header>
-
-        <div className="cxc-chat-conv-search">
-          <SearchField
-            value={query}
-            onChange={setQuery}
-            clearable
-            clearLabel={copy(locale, "search.clear")}
-            placeholder={copy(locale, "chat.conversations.search")}
-            aria-label={copy(locale, "chat.conversations.search")}
-          />
-        </div>
-
-        <div className="cxc-chat-conv-list" aria-busy={isConversationsLoading}>
-          {!canQueryNode
-            ? (
-              <div className="cxc-chat-conv-empty">
-                <EmptyState
-                  title={copy(locale, "device.offline")}
-                  description={copy(locale, "chat.conversations.offline")}
-                />
-              </div>
-            )
-            : conversationsUnsupported
-            ? (
-              <div className="cxc-chat-conv-empty" data-channel-chat-upgrade="true">
-                <EmptyState
-                  title={copy(locale, "chat.conversations.upgrade")}
-                  action={
-                    <Button variant="secondary" onClick={onOpenSettings}>
-                      {copy(locale, "chat.open-settings")}
-                    </Button>
-                  }
-                />
-              </div>
-            )
-            : filteredConversations.length === 0
-            ? (
-              <div className="cxc-chat-conv-empty">
-                <EmptyState
-                  title={copy(
-                    locale,
-                    isConversationsLoading
-                      ? "conversation.loading"
-                      : conversationsFailed
-                      ? "conversation.failed"
-                      : conversations.length === 0
-                      ? "chat.conversations.empty"
-                      : "chat.conversations.no-match",
-                  )}
-                  description={!isConversationsLoading && !conversationsFailed && conversations.length === 0
-                    ? copy(locale, "chat.conversations.empty.description")
-                    : undefined}
-                  action={conversationsFailed && !isConversationsLoading
-                    ? <Button onClick={() => void loadConversations()}>{copy(locale, "configuration.retry")}</Button>
-                    : undefined}
-                />
-              </div>
-            )
-            : (
-              <>
-                {filteredConversations.map(item => {
-                  const selected = item.conversationId === activeConversation?.conversationId;
-                  const relTime = formatRelativeChatTime(item.lastActivityAt, locale);
-                  return (
-                    <button
-                      key={item.conversationId}
-                      type="button"
-                      className="cxc-chat-conv-row"
-                      aria-pressed={selected}
-                      data-selected={selected ? "true" : undefined}
-                      data-channel-conversation-row={item.conversationId}
-                      data-conversation-kind={item.kind}
-                      onClick={() => {
-                        setSelectedConversationId(item.conversationId);
-                        if (compactChat) setMobileShowStream(true);
-                      }}
-                    >
-                      <ConversationAvatar conversation={item} size={32} />
-                      <div className="cxc-chat-conv-row-body">
-                        <div className="cxc-chat-conv-row-top">
-                          <span className="cxc-chat-conv-row-title">{item.title}</span>
-                          {relTime
-                            ? (
-                              <time className="cxc-chat-conv-row-time" dateTime={item.lastActivityAt}>
-                                {relTime}
-                              </time>
-                            )
-                            : null}
-                        </div>
-                        <div className="cxc-chat-conv-row-bottom">
-                          <span className="cxc-chat-conv-row-preview">
-                            <span className="cxc-chat-conv-kind-pill" data-kind={item.kind}>
-                              {copy(locale, `conversation.kind.${item.kind}`)}
-                            </span>
-                            {item.lastMessagePreview
-                              ? <span className="cxc-chat-conv-preview-text">{item.lastMessagePreview}</span>
-                              : null}
-                          </span>
-                          {item.bindingCount > 0
-                            ? (
-                              <span
-                                className="cxc-chat-conv-binding-badge"
-                                data-channel-conv-binding-count={item.bindingCount}
-                              >
-                                {formatCopy(locale, "chat.bindings.count", { count: item.bindingCount })}
-                              </span>
-                            )
-                            : null}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-                {conversationsCursor
-                  ? (
-                    <div className="cxc-chat-conv-more">
-                      <Button
-                        variant="ghost"
-                        disabled={conversationsLoading}
-                        onClick={() => void loadConversations(conversationsCursor)}
-                      >
-                        {copy(locale, conversationsLoading ? "logs.loading-more" : "logs.load-more")}
-                      </Button>
-                    </div>
-                  )
-                  : null}
-              </>
-            )}
-        </div>
-      </aside>
-
       <ChannelChatStream
         locale={locale}
+        node={node}
+        groupedByDevice={groupedByDevice}
         account={account}
         botDisplayName={botDisplayName}
-        nodeId={node.nodeId}
-        isRemoteNode={!node.isSelf}
         selfNodeId={selfNodeId}
-        conversation={activeConversation}
+        conversation={conversation}
+        emptyStateKind={emptyStateKind}
         messages={messages}
         bindings={bindings}
         loading={messagesLoading}
@@ -749,19 +445,18 @@ export function ChannelChatPane({
         sendEnabled={sendEnabled}
         sendDisabledReason={sendDisabledReason}
         sending={sending}
-        showConversationListToggle={compactChat}
         narrow={narrow}
         listCollapsed={listCollapsed}
-        onToggleConversationList={() => setMobileShowStream(current => !current)}
         onReturnToList={onReturnToList}
         onExpandList={onExpandList}
         onOpenSettings={onOpenSettings}
+        onRetryConversations={onRetryConversations}
         onRetryLoad={() => {
-          if (activeConversation) void loadMessages(activeConversation);
+          if (conversation) void loadMessages(conversation);
         }}
         onLoadEarlier={() => {
-          if (activeConversation && messagesCursor) {
-            void loadMessages(activeConversation, { cursor: messagesCursor });
+          if (conversation && messagesCursor) {
+            void loadMessages(conversation, { cursor: messagesCursor });
           }
         }}
         onSendMessage={(text, replyToMessageId) => performSend(text, replyToMessageId)}

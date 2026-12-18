@@ -98,6 +98,7 @@ const hooks = registerHooks({
 
 const mesh = await import("../dist/mesh-channels.js");
 const workspaceModel = await import("../dist/workspace-model.js");
+const treeConversations = await import("../dist/channel-tree-conversations.js");
 const { ChannelSidebar } = await import("../dist/pages/channel-sidebar.js");
 const { RemoteChannelDetailPane } = await import("../dist/pages/remote-channel-detail-pane.js");
 const { ChannelCreate } = await import("../dist/pages/create.js");
@@ -408,8 +409,7 @@ test("parseMeshChannelsOverview preserves valid remote accountAvatar and strips 
     }),
   );
   assert.match(detailHtml, /data-has-avatar="true"/);
-  assert.match(detailHtml, /data-channel-back-to-chat="true"/);
-  assert.match(detailHtml, /返回聊天/);
+  assert.match(detailHtml, /aria-label="返回聊天"[^>]*data-channel-back-to-chat="true"/);
 });
 
 test("device grouping activates only when >= 2 devices exist and disambiguates identical tokens across nodes", () => {
@@ -568,12 +568,199 @@ test("remote Mesh mutation helpers send exact endpoints, methods, and payloads",
   assert.equal(requests[3].url, "/api/mesh/nodes/node-gear/channels/connections/conn-new-1/logs?limit=10");
 });
 
-test("ChannelSidebar renders compact directory tree for >= 2 devices (no count pills) and flat tree for 1 device", () => {
-  const flatHtml = renderToStaticMarkup(
+test("ChannelSidebar renders 3-level tree (Device -> Bot -> Conversation), 2-level tree (Bot -> Conversation), and 1-level flat conversations, with hover actions and device hide rules", () => {
+  const sampleConv = {
+    conversationId: "oc_cli_1117",
+    externalConversationId: "oc_cli_1117",
+    kind: "group",
+    title: "CordisX CLI 验收 1117",
+    bindingCount: 1,
+    receivedCount: 4,
+    sentCount: 2,
+    lastActivityAt: "2026-12-18T08:00:00.000Z",
+    lastMessagePreview: "验收通过",
+  };
+  const dmConv = {
+    conversationId: "ou_dm_1",
+    externalConversationId: "ou_dm_1",
+    kind: "direct",
+    title: "张三",
+    bindingCount: 0,
+    receivedCount: 1,
+    sentCount: 1,
+  };
+
+  // Depth 1: 1 visible device & 1 visible bot -> flat conversations only (no Device or Bot folder).
+  const depth1Html = renderToStaticMarkup(
     createElement(ChannelSidebar, {
       accounts: [localAccount],
       totalCount: 1,
       selectedToken: localAccount.connectionToken,
+      selectedNodeId: "node-local",
+      selectedConversationId: "oc_cli_1117",
+      devices: [multiNodes[0]],
+      allDevices: multiNodes,
+      hiddenNodeIds: ["node-gear", "node-offline"],
+      onHideDevice() {},
+      onToggleDeviceHidden() {},
+      onShowAllDevices() {},
+      conversationsByBot: {
+        "node-local::conn-shared-id": {
+          items: [sampleConv, dmConv],
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          failed: false,
+          unsupported: false,
+          usingLocalFallback: false,
+        },
+      },
+      groupedByDevice: false,
+      treeDepth: 1,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canOpenSettings: true,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+      onSelectConversation() {},
+      onOpenBotSettings() {},
+    }),
+  );
+  assert.match(depth1Html, /data-channel-tree-depth="1"/);
+  assert.doesNotMatch(depth1Html, /data-device-group=/);
+  assert.doesNotMatch(depth1Html, /data-channel-bot-group="true"/);
+  assert.match(depth1Html, /data-selected="true" data-channel-conversation-leaf="oc_cli_1117"/);
+  assert.match(depth1Html, /data-channel-conversation-leaf="ou_dm_1"/);
+  assert.match(depth1Html, /CordisX CLI 验收 1117/);
+  // Hiding 2 of 3 devices flattens to 1-level while keeping the compact restore pill!
+  assert.match(depth1Html, /data-channel-hidden-devices-pill="true" data-hidden-count="2"/);
+  assert.match(depth1Html, /已隐藏 2 台设备/);
+  assert.match(depth1Html, /data-channel-show-all-devices="true"/);
+
+  // Depth 2: 1 visible device & >= 2 bots -> Bot -> Conversation (no Device folder, hover ⚙️ on bots).
+  const secondLocalBot = { ...remoteAccount, connectionToken: "conn-local-2", displayName: "Ops Bot" };
+  const depth2Html = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [localAccount, secondLocalBot],
+      totalCount: 2,
+      selectedToken: localAccount.connectionToken,
+      selectedNodeId: "node-local",
+      selectedConversationId: "oc_cli_1117",
+      devices: [{ ...multiNodes[0], accounts: [localAccount, secondLocalBot] }],
+      conversationsByBot: {
+        "node-local::conn-shared-id": {
+          items: [sampleConv],
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          failed: false,
+          unsupported: false,
+          usingLocalFallback: false,
+        },
+      },
+      groupedByDevice: false,
+      treeDepth: 2,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canOpenSettings: true,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+      onSelectConversation() {},
+      onOpenBotSettings() {},
+    }),
+  );
+  assert.match(depth2Html, /data-channel-tree-depth="2"/);
+  assert.doesNotMatch(depth2Html, /data-device-group=/);
+  assert.match(depth2Html, /data-channel-bot-group="true"[^>]*data-connection-token="conn-shared-id"/);
+  assert.match(depth2Html, /data-channel-bot-settings="conn-shared-id"/);
+  assert.match(depth2Html, /data-channel-conversation-leaf="oc_cli_1117"/);
+
+  // Depth 3: >= 2 visible devices -> Device -> Bot -> Conversation with [+] [•••] on Device and [⚙️] on Bot.
+  const groupedHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [localAccount],
+      totalCount: 2,
+      selectedToken: remoteAccount.connectionToken,
+      selectedNodeId: "node-gear",
+      selectedConversationId: "oc_cli_1117",
+      devices: multiNodes,
+      allDevices: multiNodes,
+      deviceGroups: multiNodes.map(node => ({ node, accounts: node.accounts })),
+      conversationsByBot: {
+        "node-gear::conn-shared-id": {
+          items: [sampleConv],
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          failed: false,
+          unsupported: false,
+          usingLocalFallback: false,
+        },
+      },
+      groupedByDevice: true,
+      treeDepth: 3,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      onHideDevice() {},
+      onToggleDeviceHidden() {},
+      onShowAllDevices() {},
+      canCreateOnDevice: node => node.online,
+      canOpenSettings: true,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+      onSelectConversation() {},
+      onOpenBotSettings() {},
+    }),
+  );
+  assert.match(groupedHtml, /data-channel-tree-depth="3"/);
+  assert.match(groupedHtml, /data-grouped-by-device="true"/);
+  assert.match(groupedHtml, /data-device-group="node-local"/);
+  assert.match(groupedHtml, /data-device-group="node-gear"/);
+  assert.match(groupedHtml, /data-device-group="node-offline"/);
+  assert.match(groupedHtml, /data-icon="host:monitor"/);
+  assert.match(groupedHtml, /data-icon="host:cluster"/);
+  assert.doesNotMatch(groupedHtml, /data-device-count=/);
+  assert.match(groupedHtml, /本机 · MacBook/);
+  assert.match(groupedHtml, /gear-dev/);
+  assert.match(groupedHtml, /二介/);
+  assert.match(groupedHtml, /aria-label="分组操作"/);
+  assert.match(groupedHtml, /data-device-add="node-gear"/);
+  assert.match(groupedHtml, /data-device-more="node-gear"/);
+  assert.match(groupedHtml, /data-icon="host:more"/);
+  assert.match(groupedHtml, /disabled="" data-device-add="node-offline"/);
+  assert.match(groupedHtml, /data-channel-bot-settings="conn-shared-id" data-node-id="node-gear"/);
+  assert.match(groupedHtml, /data-selected="true" data-connection-token="conn-shared-id" data-node-id="node-gear"/);
+  assert.match(groupedHtml, /data-selected="true" data-channel-conversation-leaf="oc_cli_1117"/);
+
+  // Hiding all devices shows dedicated recovery empty state + Show all devices button.
+  const allHiddenHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [],
+      totalCount: 0,
+      selectedToken: undefined,
+      devices: [],
+      allDevices: multiNodes,
+      hiddenNodeIds: multiNodes.map(n => n.nodeId),
+      onToggleDeviceHidden() {},
+      onShowAllDevices() {},
       groupedByDevice: false,
       locale: "zh-CN",
       query: "",
@@ -588,45 +775,27 @@ test("ChannelSidebar renders compact directory tree for >= 2 devices (no count p
       onSelect() {},
     }),
   );
-  assert.doesNotMatch(flatHtml, /data-device-group=/);
-  assert.doesNotMatch(flatHtml, /data-channel-sidebar-search="true"/);
-  assert.match(flatHtml, /CordisX Channel 联调/);
+  assert.match(allHiddenHtml, /data-channel-all-devices-hidden="true"/);
+  assert.match(allHiddenHtml, /所有设备均已隐藏/);
+  assert.match(allHiddenHtml, /显示全部设备/);
 
-  const groupedHtml = renderToStaticMarkup(
-    createElement(ChannelSidebar, {
-      accounts: [localAccount],
-      totalCount: 2,
-      selectedToken: remoteAccount.connectionToken,
-      selectedNodeId: "node-gear",
-      deviceGroups: multiNodes.map(node => ({ node, accounts: node.accounts })),
-      groupedByDevice: true,
-      locale: "zh-CN",
-      query: "",
-      onQueryChange() {},
-      stateFilter: "all",
-      onStateFilterChange() {},
-      headerHosted: true,
-      canCreate: true,
-      onCreate() {},
-      canCreateOnDevice: node => node.online,
-      canOpenSettings: true,
-      settingsLabelKey: "settings.title",
-      onSelect() {},
-    }),
-  );
-  assert.match(groupedHtml, /data-grouped-by-device="true"/);
-  assert.match(groupedHtml, /data-device-group="node-local"/);
-  assert.match(groupedHtml, /data-device-group="node-gear"/);
-  assert.match(groupedHtml, /data-device-group="node-offline"/);
-  assert.match(groupedHtml, /data-icon="host:monitor"/);
-  assert.match(groupedHtml, /data-icon="host:cluster"/);
-  assert.doesNotMatch(groupedHtml, /data-device-count=/);
-  assert.match(groupedHtml, /本机 · MacBook/);
-  assert.match(groupedHtml, /gear-dev/);
-  assert.match(groupedHtml, /二介/);
-  assert.match(groupedHtml, /data-device-add="node-gear"/);
-  assert.match(groupedHtml, /disabled="" data-device-add="node-offline"/);
-  assert.match(groupedHtml, /data-selected="true" data-connection-token="conn-shared-id" data-node-id="node-gear"/);
+  // Visible-device auto-flattening helper: hiding 4 of 5 devices leaves 1 local device + 1 bot -> depth 1.
+  const fiveNodes = [
+    multiNodes[0],
+    multiNodes[1],
+    multiNodes[2],
+    { ...multiNodes[1], nodeId: "node-3", displayName: "三介" },
+    { ...multiNodes[1], nodeId: "node-4", displayName: "miniapp-gear" },
+  ];
+  assert.equal(treeConversations.resolveChannelTreeDepth(fiveNodes), 3);
+  const afterHideFour = workspaceModel.filterVisibleDeviceNodes(fiveNodes, [
+    "node-gear",
+    "node-offline",
+    "node-3",
+    "node-4",
+  ]);
+  assert.equal(afterHideFour.length, 1);
+  assert.equal(treeConversations.resolveChannelTreeDepth(afterHideFour), 1);
 });
 
 test("ChannelSidebar shows device filter tray row for >= 2 devices, auto-expands collapsed groups when filtering, and renders removable chips", () => {
@@ -645,6 +814,10 @@ test("ChannelSidebar shows device filter tray row for >= 2 devices, auto-expands
         selectedToken: localAccount.connectionToken,
         selectedNodeId: "node-local",
         devices: multiNodes,
+        allDevices: multiNodes,
+        hiddenNodeIds: [],
+        onToggleDeviceHidden() {},
+        onShowAllDevices() {},
         deviceGroups: multiNodes.map(node => ({ node, accounts: node.accounts })),
         groupedByDevice: true,
         locale: "zh-CN",
@@ -664,9 +837,10 @@ test("ChannelSidebar shows device filter tray row for >= 2 devices, auto-expands
         onSelect() {},
       }),
     );
-    assert.match(collapsedUnfiltered, /data-device-group="node-gear"[^>]*data-expanded="false"/);
+    assert.match(collapsedUnfiltered, /data-expanded="false"[^>]*data-device-group="node-gear"/);
     assert.match(collapsedUnfiltered, /data-filter-id="state"/);
     assert.match(collapsedUnfiltered, /data-filter-id="device"/);
+    assert.match(collapsedUnfiltered, /data-filter-id="visibility"/);
     assert.match(collapsedUnfiltered, /data-filter-glyph="device"/);
     assert.match(collapsedUnfiltered, /全部设备/);
 
@@ -696,7 +870,7 @@ test("ChannelSidebar shows device filter tray row for >= 2 devices, auto-expands
         onSelect() {},
       }),
     );
-    assert.match(filteredExpanded, /data-device-group="node-gear"[^>]*data-expanded="true"/);
+    assert.match(filteredExpanded, /data-expanded="true"[^>]*data-device-group="node-gear"/);
     assert.match(filteredExpanded, /Gear Feishu Bot/);
     assert.match(filteredExpanded, /data-channel-active-filter="true"/);
     assert.match(filteredExpanded, /data-channel-active-filter-chips="true"/);
@@ -752,12 +926,10 @@ test("RemoteChannelDetailPane renders icon-only header indicators, top-right Und
   assert.doesNotMatch(header, /cxc-detail-platform/);
   assert.doesNotMatch(header, /data-badge-tone=/);
 
-  // Top-right actions include Disable + Undo/Save; no bottom form footer and no manual refresh.
-  assert.match(header, /data-channel-action="connection\.disable"/);
-  assert.match(header, /data-channel-form-action="reset"/);
-  assert.match(header, /撤销修改/);
-  assert.match(header, /data-channel-form-action="save"/);
-  assert.match(header, /保存/);
+  // Top-right actions: icon-only Disable + Undo, and icon+text primary Save CTA; no bottom footer and no manual refresh.
+  assert.match(header, /aria-label="停用"[^>]*data-channel-action="connection\.disable"/);
+  assert.match(header, /aria-label="撤销修改"[^>]*data-channel-form-action="reset"/);
+  assert.match(header, /data-channel-form-action="save"[^>]*>.*data-icon="host:save".*保存/);
   assert.doesNotMatch(onlineHtml, /data-icon="host:refresh"/);
   assert.doesNotMatch(onlineHtml, /data-icon="refresh"/);
   assert.doesNotMatch(body, /cxc-channel-actions/);

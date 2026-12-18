@@ -10,6 +10,7 @@ import {
   type ChannelStateFilter,
   stateFilterLabel,
 } from "../workspace-model.js";
+import { DeviceVisibilityTrayRow, HiddenDevicesIndicator } from "./channel-device-visibility.js";
 
 /** Lucide SlidersHorizontal filter icon matching CordisX sidebar 16x16 stroke weight (1.75). */
 export function ChannelFilterIcon({ className = "cxc-toolbar-icon" }: { readonly className?: string }) {
@@ -315,6 +316,10 @@ export interface ChannelSidebarSearchPanelProps {
   readonly stateFilter: ChannelStateFilter;
   readonly onStateFilterChange: (next: ChannelStateFilter) => void;
   readonly devices?: readonly MeshChannelNode[] | undefined;
+  readonly allDevices?: readonly MeshChannelNode[] | undefined;
+  readonly hiddenNodeIds?: readonly string[] | undefined;
+  readonly onToggleDeviceHidden?: ((nodeId: string) => void) | undefined;
+  readonly onShowAllDevices?: (() => void) | undefined;
   readonly groupedByDevice: boolean;
   readonly deviceFilter: ChannelDeviceFilter;
   readonly onDeviceFilterChange?: ((next: ChannelDeviceFilter) => void) | undefined;
@@ -331,6 +336,10 @@ export function ChannelSidebarSearchPanel({
   stateFilter,
   onStateFilterChange,
   devices,
+  allDevices,
+  hiddenNodeIds = [],
+  onToggleDeviceHidden,
+  onShowAllDevices,
   groupedByDevice,
   deviceFilter,
   onDeviceFilterChange,
@@ -342,6 +351,9 @@ export function ChannelSidebarSearchPanel({
   const filterToggleRef = useRef<HTMLButtonElement>(null);
   const showDeviceFilter = groupedByDevice && devices !== undefined && devices.length >= 2
     && onDeviceFilterChange !== undefined;
+  const visibilityDevices = allDevices ?? devices;
+  const showDeviceVisibility = visibilityDevices !== undefined && visibilityDevices.length >= 2
+    && onToggleDeviceHidden !== undefined;
   const hasStateFilter = stateFilter !== "all";
   const hasDeviceFilter = showDeviceFilter && deviceFilter !== "all";
   const activeTrayFilterCount = (hasStateFilter ? 1 : 0) + (hasDeviceFilter ? 1 : 0);
@@ -454,6 +466,17 @@ export function ChannelSidebarSearchPanel({
                   />
                 )
                 : null}
+              {showDeviceVisibility
+                ? (
+                  <DeviceVisibilityTrayRow
+                    locale={locale}
+                    devices={visibilityDevices}
+                    hiddenNodeIds={hiddenNodeIds}
+                    onToggleDeviceHidden={onToggleDeviceHidden}
+                    onShowAllDevices={onShowAllDevices}
+                  />
+                )
+                : null}
             </div>
             {activeTrayFilterCount > 0
               ? (
@@ -487,6 +510,10 @@ export interface ChannelSidebarActiveFiltersProps {
   readonly onClearStateFilter: () => void;
   readonly deviceFilter: ChannelDeviceFilter;
   readonly devices?: readonly MeshChannelNode[] | undefined;
+  readonly allDevices?: readonly MeshChannelNode[] | undefined;
+  readonly hiddenNodeIds?: readonly string[] | undefined;
+  readonly onToggleDeviceHidden?: ((nodeId: string) => void) | undefined;
+  readonly onShowAllDevices?: (() => void) | undefined;
   readonly groupedByDevice: boolean;
   readonly onClearDeviceFilter?: (() => void) | undefined;
   readonly onOpenSearch: () => void;
@@ -503,6 +530,10 @@ export function ChannelSidebarActiveFilters({
   onClearStateFilter,
   deviceFilter,
   devices,
+  allDevices,
+  hiddenNodeIds = [],
+  onToggleDeviceHidden,
+  onShowAllDevices,
   groupedByDevice,
   onClearDeviceFilter,
   onOpenSearch,
@@ -516,14 +547,28 @@ export function ChannelSidebarActiveFilters({
     : undefined;
   const hasDeviceFilter = groupedByDevice && deviceFilter !== "all";
   const showChips = (!searchOpen || !filterTrayOpen) && (hasStateFilter || hasDeviceFilter);
+  const visibilityDevices = allDevices ?? devices ?? [];
+  const hiddenSet = new Set(hiddenNodeIds);
+  const hasHiddenDevices = visibilityDevices.some(device => hiddenSet.has(device.nodeId));
 
-  if ((!searchOpen && hasTextFilter) || showChips) {
+  if ((!searchOpen && hasTextFilter) || showChips || hasHiddenDevices) {
     const stateLabelText = hasStateFilter ? stateFilterLabel(locale, stateFilter) : "";
     const stateTone = hasStateFilter ? stateOptionTone(stateFilter) : undefined;
     const deviceLabelText = selectedDevice ? formatDeviceGroupLabel(selectedDevice, locale) : deviceFilter;
 
     return (
       <>
+        {hasHiddenDevices
+          ? (
+            <HiddenDevicesIndicator
+              locale={locale}
+              devices={visibilityDevices}
+              hiddenNodeIds={hiddenNodeIds}
+              onToggleDeviceHidden={onToggleDeviceHidden}
+              onShowAllDevices={onShowAllDevices}
+            />
+          )
+          : null}
         {!searchOpen && hasTextFilter
           ? (
             <div className="cxc-list-active-filter" data-channel-active-filter="true">
