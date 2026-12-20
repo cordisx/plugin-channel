@@ -98,10 +98,10 @@
 .cxc-chat-binding-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  max-width: 11rem;
+  gap: 5px;
+  max-width: 12.5rem;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 3px 0 8px;
   border: 1px solid
     color-mix(in srgb, var(--cx-border, currentcolor) 85%, transparent);
   border-radius: 999px;
@@ -132,6 +132,9 @@
 }
 
 .cxc-chat-binding-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 12px;
   height: 12px;
   font-size: 12px;
@@ -139,9 +142,46 @@
 }
 
 .cxc-chat-binding-chip-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.cxc-chat-binding-chip-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentcolor 7%, transparent);
+  color: inherit;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.cxc-chat-binding-chip:hover .cxc-chat-binding-chip-action,
+.cxc-chat-binding-chip:focus-visible .cxc-chat-binding-chip-action {
+  background: color-mix(in srgb, currentcolor 14%, transparent);
+  color: var(--cx-text, inherit);
+}
+
+.cxc-chat-binding-chip-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.cxc-chat-binding-chip-icon > span,
+.cxc-chat-binding-chip-action-icon > span {
+  inline-size: 100%;
+  block-size: 100%;
+  flex-basis: 100%;
 }
 
 .cxc-chat-empty-stage {
@@ -881,6 +921,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .cxc-chat-binding-chip,
+  .cxc-chat-binding-chip-action,
   .cxc-chat-source-link,
   .cxc-chat-msg-side,
   .cxc-msg-icon-btn,

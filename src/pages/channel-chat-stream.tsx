@@ -549,6 +549,9 @@ export function ChannelChatStream({
                             >
                               <Icon name="host:chat" className="cxc-chat-binding-chip-icon" />
                               <span className="cxc-chat-binding-chip-label">{title}</span>
+                              <span className="cxc-chat-binding-chip-action" aria-hidden="true">
+                                <Icon name="host:open" className="cxc-chat-binding-chip-action-icon" />
+                              </span>
                             </a>
                           );
                         }
@@ -564,6 +567,9 @@ export function ChannelChatStream({
                           >
                             <Icon name="host:chat" className="cxc-chat-binding-chip-icon" />
                             <span className="cxc-chat-binding-chip-label">{title}</span>
+                            <span className="cxc-chat-binding-chip-action" aria-hidden="true">
+                              <Icon name="host:open" className="cxc-chat-binding-chip-action-icon" />
+                            </span>
                           </button>
                         );
                       })}
