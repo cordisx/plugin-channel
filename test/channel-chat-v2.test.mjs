@@ -818,3 +818,84 @@ test("interactive reactions picker & pills call POST .../reactions add/remove, a
     globalThis.fetch = prevFetch;
   }
 });
+
+test("ChannelChatPane binding chips preserve non-codex providerId and render trailing host:open icon affordance on link and fallback button without nesting", () => {
+  const html = renderToStaticMarkup(
+    createElement(ChannelChatPane, {
+      pageProps: {
+        locale: "zh-CN",
+        manager: {
+          snapshot() {
+            return Promise.resolve({ accounts: [], routes: [], sessions: [], logs: [] });
+          },
+          subscribe() {
+            return () => {};
+          },
+        },
+      },
+      node: {
+        nodeId: "node-mac",
+        isSelf: true,
+        displayName: "本机",
+        online: true,
+      },
+      selfNodeId: "node-mac",
+      account: {
+        connectionToken: "chm_aiden",
+        adapterKind: "feishu",
+        connectionState: "ready",
+        configurationState: "configured",
+        displayName: "飞书助手",
+      },
+      groupedByDevice: false,
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onOpenSettings() {},
+      conversation: {
+        conversationId: "oc_group_aiden",
+        externalConversationId: "oc_group_aiden",
+        kind: "group",
+        title: "需求对齐群",
+        bindingCount: 2,
+        receivedCount: 1,
+        sentCount: 1,
+      },
+      initialBindings: [
+        {
+          bindingToken: "bind-aiden",
+          sessionId: "sess-aiden-1",
+          providerId: "fm-aiden",
+          nodeId: "node-mac",
+          title: "飞书 · 需求工作流对齐",
+          state: "active",
+        },
+        {
+          bindingToken: "bind-fallback",
+          title: "本地回退绑定",
+          state: "active",
+        },
+      ],
+      initialMessages: [],
+    }),
+  );
+
+  // Real providerId passes through into the deep-link URL instead of defaulting to codex.
+  assert.match(html, /aria-label="打开绑定对话：飞书 · 需求工作流对齐"/);
+  assert.match(
+    html,
+    /href="\/manager\/app\/conversations%3Aopen-web\/web-chat-session\?p\.providerId=%22fm-aiden%22&amp;p\.sessionId=%22sess-aiden-1%22"/,
+  );
+  // Both <a> and fallback <button> render the trailing host:open action span with zero nested <button>.
+  const actionMatches = html.match(/class="cxc-chat-binding-chip-action" aria-hidden="true"/g) ?? [];
+  assert.equal(actionMatches.length, 2);
+  const iconMatches = html.match(/data-icon="host:open"[^>]*cxc-chat-binding-chip-action-icon/g) ?? [];
+  assert.equal(iconMatches.length, 2);
+  const anchorChip = html.match(/<a\b[^>]*data-channel-binding-chip="true"[^>]*>[\s\S]*?<\/a>/)?.[0];
+  assert.ok(anchorChip);
+  assert.doesNotMatch(anchorChip, /<button\b/);
+  const buttonChip = html.match(/<button\b[^>]*data-channel-binding-chip="true"[^>]*>[\s\S]*?<\/button>/)?.[0];
+  assert.ok(buttonChip);
+  assert.doesNotMatch(buttonChip.slice(1), /<button\b/);
+});

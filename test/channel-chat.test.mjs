@@ -229,6 +229,39 @@ test("buildConversationDeepLink constructs canonical Web Manager URLs for local 
   );
 
   assert.equal(chatApi.buildConversationDeepLink({ providerId: "codex" }), undefined);
+
+  // Non-codex providerId values (e.g. fm-aiden) pass through untouched for local and remote Mesh links.
+  const aidenLocal = chatApi.buildConversationDeepLink({
+    sessionId: "sess-aiden-1",
+    providerId: "fm-aiden",
+    nodeId: "node-mac",
+    selfNodeId: "node-mac",
+  });
+  assert.equal(
+    aidenLocal,
+    "/manager/app/conversations%3Aopen-web/web-chat-session?p.providerId=%22fm-aiden%22&p.sessionId=%22sess-aiden-1%22",
+  );
+  const aidenRemote = chatApi.buildConversationDeepLink({
+    sessionId: "sess-aiden-2",
+    providerId: "fm-aiden",
+    nodeId: "node-gear",
+    selfNodeId: "node-mac",
+  });
+  assert.equal(
+    aidenRemote,
+    "/manager/app/conversations%3Aopen-web/web-chat-session?p.providerId=%22mesh%3Anode-gear%3Afm-aiden%22&p.sessionId=%22sess-aiden-2%22",
+  );
+  assert.equal(
+    chatApi.normalizeBindingItem({
+      bindingToken: "bind-aiden",
+      sessionId: "sess-aiden-1",
+      providerId: "fm-aiden",
+      title: "飞书 · 需求工作流对齐",
+      state: "active",
+    })?.providerId,
+    "fm-aiden",
+  );
+
   assert.equal(
     chatApi.buildAbsoluteDeepLink(localUrl, "https://cordisx.local"),
     `https://cordisx.local${localUrl}`,
@@ -542,8 +575,10 @@ test("ChannelChatPane renders full-width chat stream (no middle conversation col
   assert.doesNotMatch(html, /data-icon="host:refresh"/);
   assert.doesNotMatch(html, /data-icon="refresh"/);
 
-  // Header shows bound AI session chip with remote mesh deep-link + top-right settings gear.
+  // Header shows bound AI session chip with trailing action icon, remote mesh deep-link + top-right settings gear.
   assert.match(html, /data-channel-binding-chip="true"/);
+  assert.match(html, /class="cxc-chat-binding-chip-action" aria-hidden="true"/);
+  assert.match(html, /data-icon="host:open"[^>]*cxc-chat-binding-chip-action-icon/);
   assert.match(
     html,
     /href="\/manager\/app\/conversations%3Aopen-web\/web-chat-session\?p\.providerId=%22mesh%3Anode-gear%3Acodex%22&amp;p\.sessionId=%22sess-bound-1%22"/,
