@@ -124,3 +124,52 @@ jobs:
               '{packageName: $packageName, downloadUrl: $downloadUrl, integrity: $integrity}'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Notify cordisx/marketplace
+        continue-on-error: true
+        env:
+          MARKETPLACE_DISPATCH_TOKEN: ${{ secrets.MARKETPLACE_DISPATCH_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          PKG_VERSION: ${{ steps.verify.outputs.pkg_version }}
+          TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
+          SHA256_HEX: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          download_url="${GITHUB_SERVER_URL}/${REPO}/releases/download/${TAG}/${TARBALL_NAME}"
+          dispatch_body=$(jq -n \
+            --arg source_repo "$REPO" \
+            --arg release_tag "$TAG" \
+            --arg plugin_id "channel" \
+            --arg version "$PKG_VERSION" \
+            --arg download_url "$download_url" \
+            --arg integrity "sha256:${SHA256_HEX}" \
+            --arg commit_sha "$COMMIT_SHA" \
+            '{
+              event_type: "plugin-released",
+              client_payload: {
+                source_repo: $source_repo,
+                release_tag: $release_tag,
+                plugins: [{
+                  plugin_id: $plugin_id,
+                  version: $version,
+                  download_url: $download_url,
+                  integrity: $integrity,
+                  commit_sha: $commit_sha
+                }]
+              }
+            }')
+          if [[ -z "${MARKETPLACE_DISPATCH_TOKEN:-}" ]]; then
+            {
+              echo ""
+              echo "#### Marketplace Sync Skipped"
+              echo "\`MARKETPLACE_DISPATCH_TOKEN\` is not configured in repository or organization secrets. Configure it to auto-open PRs in \`cordisx/marketplace\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          curl --fail --show-error --silent -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${MARKETPLACE_DISPATCH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/cordisx/marketplace/dispatches \
+            -d "$dispatch_body"
+          echo "Dispatched \`plugin-released\` for \`channel@${PKG_VERSION}\` to \`cordisx/marketplace\`." >> "$GITHUB_STEP_SUMMARY"
