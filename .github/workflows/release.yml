@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+      - id: verify
+        name: Verify release tag and main ancestry
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "Tag commit $(git rev-parse HEAD) is not an ancestor of origin/main." >&2
+            exit 1
+          fi
+          pkg_name="$(node -p "require('./package.json').name")"
+          pkg_version="$(node -p "require('./package.json').version")"
+          if [[ "$TAG" != "v${pkg_version}" ]]; then
+            echo "Tag '${TAG}' does not match package.json version 'v${pkg_version}'." >&2
+            exit 1
+          fi
+          if [[ -f cordisx-package.json ]]; then
+            manifest_version="$(node -p "require('./cordisx-package.json').version")"
+            if [[ "$manifest_version" != "$pkg_version" ]]; then
+              echo "cordisx-package.json version '${manifest_version}' does not match package.json '${pkg_version}'." >&2
+              exit 1
+            fi
+          fi
+          echo "pkg_name=${pkg_name}" >> "$GITHUB_OUTPUT"
+          echo "pkg_version=${pkg_version}" >> "$GITHUB_OUTPUT"
+      - run: npm ci --allow-git=all
+      - run: npm run format:check
+      - run: npm run check
+      - id: pack
+        name: Pack release tarball and generate SHA256SUMS
+        env:
+          PKG_VERSION: ${{ steps.verify.outputs.pkg_version }}
+        run: |
+          rm -rf .release-assets
+          mkdir -p .release-assets
+          tarball_name="cordisx-channel-${PKG_VERSION}.tgz"
+          npm pack --pack-destination .release-assets
+          test -f ".release-assets/${tarball_name}"
+          (
+            cd .release-assets
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$tarball_name" > SHA256SUMS
+              sha256sum -c SHA256SUMS
+            else
+              shasum -a 256 "$tarball_name" > SHA256SUMS
+              shasum -a 256 -c SHA256SUMS
+            fi
+          )
+          sha256_hex="$(awk '{print $1}' .release-assets/SHA256SUMS)"
+          test -n "$sha256_hex"
+          echo "tarball_name=${tarball_name}" >> "$GITHUB_OUTPUT"
+          echo "tarball_path=.release-assets/${tarball_name}" >> "$GITHUB_OUTPUT"
+          echo "sums_path=.release-assets/SHA256SUMS" >> "$GITHUB_OUTPUT"
+          echo "sha256=${sha256_hex}" >> "$GITHUB_OUTPUT"
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          TARBALL_PATH: ${{ steps.pack.outputs.tarball_path }}
+          SUMS_PATH: ${{ steps.pack.outputs.sums_path }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$TARBALL_PATH" "$SUMS_PATH" --clobber
+          else
+            prerelease_flag=()
+            if [[ "$TAG" == *-* ]]; then
+              prerelease_flag+=(--prerelease)
+            fi
+            gh release create "$TAG" "$TARBALL_PATH" "$SUMS_PATH" \
+              --title "$TAG" \
+              --generate-notes \
+              "${prerelease_flag[@]}"
+          fi
+      - name: Write Marketplace Step Summary
+        env:
+          TAG: ${{ github.ref_name }}
+          PKG_NAME: ${{ steps.verify.outputs.pkg_name }}
+          PKG_VERSION: ${{ steps.verify.outputs.pkg_version }}
+          TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
+          SHA256_HEX: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          download_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/${TARBALL_NAME}"
+          {
+            echo "### Release Artifacts (\`${TAG}\`)"
+            echo ""
+            echo "- **Package**: \`${PKG_NAME}@${PKG_VERSION}\`"
+            echo "- **Tarball**: \`${TARBALL_NAME}\`"
+            echo "- **downloadUrl**: \`${download_url}\`"
+            echo "- **integrity**: \`sha256:${SHA256_HEX}\`"
+            echo ""
+            echo '#### Marketplace `artifact` snippet'
+            echo '```json'
+            jq -n \
+              --arg packageName "$PKG_NAME" \
+              --arg downloadUrl "$download_url" \
+              --arg integrity "sha256:${SHA256_HEX}" \
+              '{packageName: $packageName, downloadUrl: $downloadUrl, integrity: $integrity}'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
