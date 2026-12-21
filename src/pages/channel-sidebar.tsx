@@ -5,6 +5,7 @@ import type { MeshChannelConversationItem } from "../channel-chat-api.js";
 import {
   type BotConversationsState,
   botTreeKey,
+  buildCollapsedSelectedPath,
   type ChannelTreeDepth,
   type FilteredBotTreeNode,
   type FilteredDeviceTreeGroup,
@@ -302,6 +303,18 @@ export function ChannelSidebar({
     );
   };
 
+  const findSelectedConversation = (
+    botNode: FilteredBotTreeNode,
+    nodeId: string | undefined,
+  ): MeshChannelConversationItem | undefined => {
+    if (paneMode === "settings" || !selectedConversationId) return undefined;
+    if (!isBotSelected(botNode.account, nodeId)) return undefined;
+    return visibleBotConversations(botNode, nodeId).find(item => item.conversationId === selectedConversationId)
+      ?? lookupBotState(botNode.account.connectionToken, nodeId)?.items.find(
+        item => item.conversationId === selectedConversationId,
+      );
+  };
+
   const flatLeaves: FlatConversationEntry[] = [];
   const collectLeaves = (bots: readonly FilteredBotTreeNode[], nodeId: string | undefined, forceExpanded = false) => {
     for (const botNode of bots) {
@@ -532,6 +545,7 @@ export function ChannelSidebar({
     const effectiveNodeId = nodeId ?? localDeviceNode?.nodeId ?? selectedNodeId ?? "local";
     const expanded = isBotExpanded(botNode, nodeId);
     const selected = isBotSelected(account, nodeId);
+    const selectedConversation = selected ? findSelectedConversation(botNode, nodeId) : undefined;
     const isBotPinned = findBotPinIndex(pinnedItems, effectiveNodeId, account) >= 0;
     const botMenuKey = `bot:${effectiveNodeId}:${account.connectionToken}`;
     const isBotPopoverOpen = isTriggerMenuOpen(botMenuKey);
@@ -540,6 +554,15 @@ export function ChannelSidebar({
       && (contextMenu.nodeId ?? effectiveNodeId) === effectiveNodeId;
     const isBotMenuOpen = isBotPopoverOpen || isBotContextOpen;
     const title = connectionDisplayName(account, locale);
+    const parentDeviceLabel = nodeId !== undefined && deviceNode
+      ? formatDeviceGroupLabel(deviceNode, locale)
+      : undefined;
+    const botCollapsedPath = !expanded && selectedConversation
+      ? buildCollapsedSelectedPath(
+        [title, selectedConversation.title],
+        [parentDeviceLabel, title, selectedConversation.title],
+      )
+      : undefined;
     const tooltip = `${title} · ${connectionSummaryText(account, locale)}`;
     const settingsLabel = copy(locale, "chat.open-settings");
     const settingsBtn = onOpenBotSettings
@@ -650,6 +673,7 @@ export function ChannelSidebar({
         }
         expanded={expanded}
         active={selected}
+        collapsedPath={botCollapsedPath}
         pinned={isBotPinned}
         actions={botActions}
         actionCount={botActionCount}
@@ -685,7 +709,18 @@ export function ChannelSidebar({
     const addTitle = allowAdd
       ? addLabel
       : copy(locale, node.online ? "create.unavailable" : "device.offline");
-    const groupHasSelected = bots.some(bot => isBotSelected(bot.account, node.nodeId));
+    const selectedBotNode = bots.find(bot => isBotSelected(bot.account, node.nodeId));
+    const groupHasSelected = selectedBotNode !== undefined;
+    const selectedBotConversation = selectedBotNode
+      ? findSelectedConversation(selectedBotNode, node.nodeId)
+      : undefined;
+    const deviceCollapsedPath = !expanded && selectedBotNode
+      ? buildCollapsedSelectedPath([
+        deviceLabel,
+        connectionDisplayName(selectedBotNode.account, locale),
+        selectedBotConversation?.title,
+      ])
+      : undefined;
     const isDevicePinned = pinnedItems.devices.includes(node.nodeId);
     const deviceMenuKey = `device:${node.nodeId}`;
     const isDevicePopoverOpen = isTriggerMenuOpen(deviceMenuKey);
@@ -792,6 +827,7 @@ export function ChannelSidebar({
         icon={<DeviceFolderVisual node={node} locale={locale} pinned={isDevicePinned} />}
         expanded={expanded}
         active={groupHasSelected}
+        collapsedPath={deviceCollapsedPath}
         pinned={isDevicePinned}
         actions={groupActions}
         actionCount={actionCount}

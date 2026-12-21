@@ -56,6 +56,27 @@ export interface FilteredDeviceTreeGroup {
 
 export type ChannelTreeDepth = 1 | 2 | 3;
 
+export interface CollapsedSelectedPath {
+  /** Segments shown inline on the collapsed row (e.g. `[x, y, z]`, `[x, y]`, or `[y, z]`). */
+  readonly segments: readonly string[];
+  /** Full path string (e.g. `x / y / z`) for tooltip and accessible label. */
+  readonly fullTitle: string;
+}
+
+/** Build inline selected-path metadata for a collapsed ancestor row, requiring at least two segments. */
+export function buildCollapsedSelectedPath(
+  segments: readonly (string | undefined)[],
+  fullSegments: readonly (string | undefined)[] = segments,
+): CollapsedSelectedPath | undefined {
+  const cleanSegments = segments.map(part => part?.trim() ?? "").filter(Boolean);
+  if (cleanSegments.length < 2) return undefined;
+  const cleanFull = fullSegments.map(part => part?.trim() ?? "").filter(Boolean);
+  return {
+    segments: cleanSegments,
+    fullTitle: (cleanFull.length > 0 ? cleanFull : cleanSegments).join(" / "),
+  };
+}
+
 export function resolveChannelTreeDepth(
   visibleNodes: readonly Pick<MeshChannelNode, "nodeId" | "accounts">[],
 ): ChannelTreeDepth {
