@@ -534,12 +534,79 @@ test("ChannelChatStream removes timeline rail, groups same-sender messages with 
   assert.match(html, /data-channel-msg-more-btn="om_alice_1"/);
   assert.match(html, /data-channel-reaction-pill="THUMBSUP"[^>]*data-by-self="true"/);
 
+  // 4. Reaction pills render INSIDE .cxc-chat-bubble (not as a sibling outside it).
+  const alice1Bubble = html.match(
+    /data-channel-message="om_alice_1"[\s\S]*?<div class="cxc-chat-bubble cxc-chat-bubble-inbound"[^>]*>([\s\S]*?)<\/div><\/div><div class="cxc-chat-msg-side"/,
+  )?.[1];
+  assert.ok(alice1Bubble, "expected inbound bubble wrapper for om_alice_1");
+  assert.match(alice1Bubble, /class="cxc-chat-reactions"[^>]*data-channel-reactions="om_alice_1"/);
+  assert.match(alice1Bubble, /data-channel-reaction-pill="THUMBSUP"/);
+  assert.doesNotMatch(
+    html.match(/<\/div><\/div><div class="cxc-chat-msg-side"[\s\S]*?<\/article>/)?.[0] ?? "",
+    /cxc-chat-reactions/,
+  );
+
   // 6 & 7. Composer uses layout="auto", has NO redundant identity pill, and renders [📎] attach button.
   assert.equal(globalThis.__lastMessageComposerProps?.layout, "auto");
   assert.equal(globalThis.__lastMessageComposerProps?.placeholder, "以「CordisX 助手」身份发送消息…");
   assert.doesNotMatch(html, /data-channel-bot-identity/);
   assert.doesNotMatch(html, /以「CordisX 助手」身份发送(?!消息)/);
   assert.match(html, /data-channel-attach-btn="true"[^>]*data-upload-supported="true"/);
+});
+
+test("ChannelChatStream renders outbound reaction pills inside .cxc-chat-bubble after footer", () => {
+  stubUi.__setModernChatUi({ composer: true, markdown: true, popover: true });
+  const outboundWithReaction = [
+    {
+      ...groupedSampleMessages[4],
+      reactions: [{ emojiType: "DONE", count: 1, reactionId: "rx-done-1", bySelf: true }],
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    createElement(ChannelChatStream, {
+      locale: "zh-CN",
+      node,
+      groupedByDevice: false,
+      account,
+      botDisplayName: "CordisX 助手",
+      selfNodeId: "node-mac",
+      conversation,
+      messages: outboundWithReaction,
+      capabilities: { reactions: true, mediaUpload: true, reply: true },
+      bindings: [],
+      loading: false,
+      loadingEarlier: false,
+      failed: false,
+      hasMoreEarlier: false,
+      sendEnabled: true,
+      sending: false,
+      narrow: false,
+      listCollapsed: false,
+      onReturnToList() {},
+      onExpandList() {},
+      onOpenSettings() {},
+      onOpenChatSettings() {},
+      onRetryLoad() {},
+      onLoadEarlier() {},
+      onSendMessage: async () => true,
+      onToggleReaction() {},
+      onRetrySend() {},
+      onDismissFailed() {},
+      onOpenSession() {},
+      onOpenNewTab() {},
+      onCopyLink() {},
+    }),
+  );
+
+  const outboundBubble = html.match(
+    /data-channel-message="om_bot_5"[\s\S]*?<div class="cxc-chat-bubble cxc-chat-bubble-outbound"[^>]*>([\s\S]*?)<\/div><\/div><div class="cxc-chat-msg-side"/,
+  )?.[1];
+  assert.ok(outboundBubble, "expected outbound bubble wrapper for om_bot_5");
+  const footerIdx = outboundBubble.indexOf("cxc-chat-bubble-footer");
+  const reactionsIdx = outboundBubble.indexOf("data-channel-reactions=\"om_bot_5\"");
+  assert.ok(footerIdx >= 0 && reactionsIdx > footerIdx, "expected reactions inside bubble after footer");
+  assert.match(outboundBubble, /data-channel-reaction-pill="DONE"[^>]*data-by-self="true"/);
 });
 
 test("right-click context menu preserves native menu when text is selected, and opens custom menu when selection is empty", () => {
