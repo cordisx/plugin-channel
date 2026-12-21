@@ -575,14 +575,20 @@ test("ChannelChatPane renders full-width chat stream (no middle conversation col
   assert.doesNotMatch(html, /data-icon="host:refresh"/);
   assert.doesNotMatch(html, /data-icon="refresh"/);
 
-  // Header shows bound AI session chip with trailing action icon, remote mesh deep-link + top-right settings gear.
-  assert.match(html, /data-channel-binding-chip="true"/);
-  assert.match(html, /class="cxc-chat-binding-chip-action" aria-hidden="true"/);
-  assert.match(html, /data-icon="host:open"[^>]*cxc-chat-binding-chip-action-icon/);
-  assert.match(
-    html,
-    /href="\/manager\/app\/conversations%3Aopen-web\/web-chat-session\?p\.providerId=%22mesh%3Anode-gear%3Acodex%22&amp;p\.sessionId=%22sess-bound-1%22"/,
-  );
+  // Header keeps leading area clean (no binding chip) and places the single binding icon button immediately before settings in .cxc-detail-header-actions.
+  const leadingHeader = html.match(
+    /<div class="cxc-detail-header-leading cxc-chat-header-leading">([\s\S]*?)<\/div><div class="cxc-detail-header-actions">/,
+  )?.[1];
+  assert.ok(leadingHeader);
+  assert.doesNotMatch(leadingHeader, /cxc-chat-binding-chip/);
+  assert.doesNotMatch(html, /data-channel-binding-chip="true"/);
+  const actionsHtml = html.match(/<div class="cxc-detail-header-actions">([\s\S]*?)<\/div><\/header>/)?.[1];
+  assert.ok(actionsHtml);
+  const bindingIdx = actionsHtml.indexOf("data-channel-binding-action=\"true\"");
+  const settingsIdx = actionsHtml.indexOf("data-channel-open-settings=\"true\"");
+  assert.ok(bindingIdx >= 0 && settingsIdx > bindingIdx);
+  assert.match(actionsHtml, /aria-label="打开绑定对话：联调主任务"/);
+  assert.match(actionsHtml, /data-icon="host:chat"/);
   assert.match(html, /data-channel-open-settings="true"/);
   assert.match(html, /data-channel-open-chat-settings="true"/);
   assert.match(html, /aria-label="群聊设置"/);

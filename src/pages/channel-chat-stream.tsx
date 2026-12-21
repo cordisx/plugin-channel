@@ -15,7 +15,7 @@ import {
   encodeAttachmentFile,
   groupConsecutiveMessages,
 } from "../channel-chat-features.js";
-import { resolveIconButton } from "../host-workspace.js";
+import { resolveIconButton, resolvePopover } from "../host-workspace.js";
 import { copy, type CopyKey } from "../locales.js";
 import type { MeshChannelNode } from "../mesh-channels.js";
 import { ChannelChatComposer } from "./channel-chat-composer.js";
@@ -81,7 +81,7 @@ function rasterDataUrl(mediaType: string, data: string): string {
   return `data:${mediaType};base64,${data}`;
 }
 
-function isModifiedLinkClick(event: MouseEvent<HTMLAnchorElement>): boolean {
+function isModifiedLinkClick(event: MouseEvent<HTMLElement>): boolean {
   return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
 }
 
@@ -179,14 +179,17 @@ export function ChannelChatStream({
   onCopyMessage,
 }: ChannelChatStreamProps) {
   const HostIconButton = useMemo(() => resolveIconButton(), []);
+  const HostPopover = useMemo(() => resolvePopover(), []);
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<readonly ChannelPendingAttachment[]>([]);
   const [replyTo, setReplyTo] = useState<MeshChannelMessageItem | undefined>(undefined);
   const [contextMenu, setContextMenu] = useState<ChannelChatContextMenuState | undefined>(undefined);
+  const [bindingMenuOpen, setBindingMenuOpen] = useState(false);
 
   const streamRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const fallbackTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const bindingMenuWrapRef = useRef<HTMLSpanElement>(null);
   const lastConversationRef = useRef<string | undefined>(undefined);
   const lastMessageIdRef = useRef<string | undefined>(undefined);
   const attachmentsRef = useRef<readonly ChannelPendingAttachment[]>(attachments);
@@ -202,11 +205,36 @@ export function ChannelChatStream({
   useEffect(() => {
     setReplyTo(undefined);
     setContextMenu(undefined);
+    setBindingMenuOpen(false);
     setAttachments(current => {
       revokeAttachmentPreviews(current);
       return [];
     });
   }, [conversation?.conversationId]);
+
+  useEffect(() => {
+    if (!bindingMenuOpen || HostPopover !== undefined || typeof document === "undefined") return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      const NodeCtor = typeof Node === "function" ? Node : undefined;
+      if (NodeCtor !== undefined && target instanceof NodeCtor && bindingMenuWrapRef.current?.contains(target)) {
+        return;
+      }
+      setBindingMenuOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setBindingMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [bindingMenuOpen, HostPopover]);
 
   useEffect(() => {
     const el = streamRef.current;
@@ -430,6 +458,178 @@ export function ChannelChatStream({
     : null;
 
   const activeBindings = bindings.filter(binding => binding.state !== "archived").slice(0, 3);
+  const effectiveBindingMenuOpen = bindingMenuOpen && activeBindings.length > 1;
+  const openBinding = (
+    event: MouseEvent<HTMLButtonElement>,
+    binding: MeshChannelBindingItem,
+    deepLink: string | undefined,
+  ) => {
+    if (deepLink && isModifiedLinkClick(event)) {
+      if (typeof window !== "undefined") {
+        window.open(deepLink, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+    onOpenSession(deepLink, binding.bindingToken);
+  };
+  const openBindingContextMenu = (
+    event: MouseEvent<HTMLElement>,
+    binding: MeshChannelBindingItem,
+    deepLink: string | undefined,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenu({
+      x: event.clientX,
+      y: event.clientY,
+      ...(deepLink === undefined ? {} : { deepLinkUrl: deepLink }),
+      bindingToken: binding.bindingToken,
+      canReply: false,
+    });
+  };
+  const bindingActionButton = (() => {
+    if (!conversation || activeBindings.length === 0) return null;
+    if (activeBindings.length === 1) {
+      const binding = activeBindings[0]!;
+      const title = binding.title || copy(locale, "binding.session");
+      const deepLink = resolveBindingLink(binding);
+      const aria = formatCopy(locale, "chat.bindings.open", { title });
+      const button = HostIconButton
+        ? (
+          <HostIconButton
+            icon={<Icon name="host:chat" className="cxc-toolbar-icon" />}
+            label={aria}
+            data-channel-binding-action="true"
+            onClick={event => openBinding(event, binding, deepLink)}
+          />
+        )
+        : (
+          <button
+            type="button"
+            className="cxc-detail-icon-btn"
+            aria-label={aria}
+            title={aria}
+            data-channel-binding-action="true"
+            onClick={event => openBinding(event, binding, deepLink)}
+          >
+            <Icon name="host:chat" className="cxc-toolbar-icon" />
+          </button>
+        );
+      return (
+        <span
+          className="cxc-chat-binding-action-wrap"
+          onContextMenu={event => openBindingContextMenu(event, binding, deepLink)}
+        >
+          {button}
+        </span>
+      );
+    }
+
+    const multiLabel = formatCopy(locale, "chat.bindings.count", { count: activeBindings.length });
+    const triggerButton = HostIconButton
+      ? (
+        <HostIconButton
+          icon={<Icon name="host:chat" className="cxc-toolbar-icon" />}
+          label={multiLabel}
+          active={effectiveBindingMenuOpen}
+          aria-expanded={effectiveBindingMenuOpen}
+          aria-haspopup="menu"
+          data-channel-binding-action="true"
+          onClick={event => {
+            event.stopPropagation();
+            setBindingMenuOpen(current => !current);
+          }}
+        />
+      )
+      : (
+        <button
+          type="button"
+          className="cxc-detail-icon-btn"
+          aria-label={multiLabel}
+          title={multiLabel}
+          aria-expanded={effectiveBindingMenuOpen}
+          aria-haspopup="menu"
+          data-active={effectiveBindingMenuOpen ? "true" : undefined}
+          data-channel-binding-action="true"
+          onClick={event => {
+            event.stopPropagation();
+            setBindingMenuOpen(current => !current);
+          }}
+        >
+          <Icon name="host:chat" className="cxc-toolbar-icon" />
+        </button>
+      );
+
+    const menuList = (
+      <div className="cxc-chat-binding-menu-list" data-channel-binding-menu="true">
+        {activeBindings.map(binding => {
+          const title = binding.title || copy(locale, "binding.session");
+          const deepLink = resolveBindingLink(binding);
+          const aria = formatCopy(locale, "chat.bindings.open", { title });
+          return (
+            <button
+              key={binding.bindingToken}
+              type="button"
+              role="menuitem"
+              className="cxc-chat-binding-menu-item"
+              data-channel-binding-menu-item={binding.bindingToken}
+              title={aria}
+              aria-label={aria}
+              onClick={event => {
+                setBindingMenuOpen(false);
+                openBinding(event, binding, deepLink);
+              }}
+              onContextMenu={event => {
+                setBindingMenuOpen(false);
+                openBindingContextMenu(event, binding, deepLink);
+              }}
+            >
+              <Icon name="host:chat" className="cxc-chat-binding-menu-icon" />
+              <span className="cxc-chat-binding-menu-label">{title}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+
+    if (HostPopover !== undefined) {
+      return (
+        <span className="cxc-chat-binding-action-wrap">
+          <HostPopover
+            open={effectiveBindingMenuOpen}
+            onOpenChange={setBindingMenuOpen}
+            trigger={triggerButton}
+            content={menuList}
+            placement="bottom"
+            align="end"
+            role="menu"
+            aria-label={multiLabel}
+            className="cxc-chat-binding-menu"
+          />
+        </span>
+      );
+    }
+
+    return (
+      <span ref={bindingMenuWrapRef} className="cxc-chat-binding-action-wrap">
+        {triggerButton}
+        {effectiveBindingMenuOpen
+          ? (
+            <div
+              className="cxc-chat-binding-menu cxc-chat-binding-menu-fallback"
+              role="menu"
+              aria-label={multiLabel}
+              onPointerDown={event => event.stopPropagation()}
+              onClick={event => event.stopPropagation()}
+            >
+              {menuList}
+            </div>
+          )
+          : null}
+      </span>
+    );
+  })();
+
   const canReplyGlobal = sendEnabled && capabilities?.reply !== false;
   const canReactGlobal = sendEnabled && capabilities?.reactions === true && onToggleReaction !== undefined;
   const mediaUploadSupported = capabilities?.mediaUpload === true;
@@ -515,67 +715,6 @@ export function ChannelChatStream({
                     {copy(locale, `conversation.kind.${conversation.kind}`)}
                   </span>
                 </div>
-                {activeBindings.length > 0
-                  ? (
-                    <div className="cxc-chat-binding-chips" data-channel-binding-chips="true">
-                      {activeBindings.map(binding => {
-                        const title = binding.title || copy(locale, "binding.session");
-                        const deepLink = resolveBindingLink(binding);
-                        const aria = formatCopy(locale, "chat.bindings.open", { title });
-                        if (deepLink) {
-                          return (
-                            <a
-                              key={binding.bindingToken}
-                              href={deepLink}
-                              className="cxc-chat-binding-chip"
-                              title={aria}
-                              aria-label={aria}
-                              data-channel-binding-chip="true"
-                              onClick={event => {
-                                if (isModifiedLinkClick(event)) return;
-                                event.preventDefault();
-                                onOpenSession(deepLink, binding.bindingToken);
-                              }}
-                              onContextMenu={event => {
-                                event.preventDefault();
-                                setContextMenu({
-                                  x: event.clientX,
-                                  y: event.clientY,
-                                  deepLinkUrl: deepLink,
-                                  bindingToken: binding.bindingToken,
-                                  canReply: false,
-                                });
-                              }}
-                            >
-                              <Icon name="host:chat" className="cxc-chat-binding-chip-icon" />
-                              <span className="cxc-chat-binding-chip-label">{title}</span>
-                              <span className="cxc-chat-binding-chip-action" aria-hidden="true">
-                                <Icon name="host:open" className="cxc-chat-binding-chip-action-icon" />
-                              </span>
-                            </a>
-                          );
-                        }
-                        return (
-                          <button
-                            key={binding.bindingToken}
-                            type="button"
-                            className="cxc-chat-binding-chip"
-                            title={aria}
-                            aria-label={aria}
-                            data-channel-binding-chip="true"
-                            onClick={() => onOpenSession(undefined, binding.bindingToken)}
-                          >
-                            <Icon name="host:chat" className="cxc-chat-binding-chip-icon" />
-                            <span className="cxc-chat-binding-chip-label">{title}</span>
-                            <span className="cxc-chat-binding-chip-action" aria-hidden="true">
-                              <Icon name="host:open" className="cxc-chat-binding-chip-action-icon" />
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )
-                  : null}
               </>
             )
             : (
@@ -588,7 +727,10 @@ export function ChannelChatStream({
               </>
             )}
         </div>
-        <div className="cxc-detail-header-actions">{settingsButton}</div>
+        <div className="cxc-detail-header-actions">
+          {bindingActionButton}
+          {settingsButton}
+        </div>
       </header>
 
       {!conversation
