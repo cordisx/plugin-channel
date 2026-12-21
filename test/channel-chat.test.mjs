@@ -571,16 +571,19 @@ test("ChannelChatPane renders full-width chat stream (no middle conversation col
   assert.match(html, /data-channel-chat-stage="true"/);
   assert.match(html, /data-conversation-id="oc_group_1"/);
   assert.match(html, /联调测试群/);
-  assert.match(html, /群聊/);
+  assert.doesNotMatch(html, /cxc-chat-kind-tag/);
   assert.doesNotMatch(html, /data-icon="host:refresh"/);
   assert.doesNotMatch(html, /data-icon="refresh"/);
 
-  // Header keeps leading area clean (no binding chip) and places the single binding icon button immediately before settings in .cxc-detail-header-actions.
+  // Header keeps leading area clean (no binding chip or kind tag) and places the single binding icon button immediately before settings in .cxc-detail-header-actions.
   const leadingHeader = html.match(
     /<div class="cxc-detail-header-leading cxc-chat-header-leading">([\s\S]*?)<\/div><div class="cxc-detail-header-actions">/,
   )?.[1];
   assert.ok(leadingHeader);
   assert.doesNotMatch(leadingHeader, /cxc-chat-binding-chip/);
+  assert.doesNotMatch(leadingHeader, /cxc-chat-kind-tag/);
+  assert.doesNotMatch(leadingHeader, /群聊/);
+  assert.doesNotMatch(leadingHeader, /data-channel-breadcrumb="true"/);
   assert.doesNotMatch(html, /data-channel-binding-chip="true"/);
   const actionsHtml = html.match(/<div class="cxc-detail-header-actions">([\s\S]*?)<\/div><\/header>/)?.[1];
   assert.ok(actionsHtml);

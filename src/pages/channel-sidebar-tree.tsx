@@ -1,8 +1,13 @@
 import type { BrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
-import { type HTMLAttributes, type KeyboardEvent, type ReactNode, useRef, useState } from "cordisx/react";
+import { type HTMLAttributes, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "cordisx/react";
 import { Icon } from "cordisx/ui";
-import { formatRelativeChatTime, type MeshChannelConversationItem } from "../channel-chat-api.js";
+import {
+  formatRelativeChatTime,
+  type MeshChannelConversationItem,
+  senderAvatarInitials,
+  senderAvatarToneIndex,
+} from "../channel-chat-api.js";
 import {
   type ChannelTreeOrder,
   readTreeOrder,
@@ -240,7 +245,9 @@ export function ConversationTreeVisual({
   pinned = false,
   locale = "en",
 }: {
-  readonly conversation: Pick<MeshChannelConversationItem, "kind" | "avatar" | "avatarUrl">;
+  readonly conversation:
+    & Pick<MeshChannelConversationItem, "kind" | "avatar" | "avatarUrl">
+    & Partial<Pick<MeshChannelConversationItem, "conversationId" | "title">>;
   readonly pinned?: boolean;
   readonly locale?: string;
 }) {
@@ -248,15 +255,28 @@ export function ConversationTreeVisual({
   const src = conversation.avatar
     ? rasterDataUrl(conversation.avatar.mediaType, conversation.avatar.data)
     : conversation.avatarUrl;
-  const iconName = conversation.kind === "direct" ? "account" : "host:chat";
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+  const showImage = Boolean(src && !imgFailed);
+  const initials = conversation.kind === "direct"
+    ? senderAvatarInitials(conversation.title ?? "", false)
+    : undefined;
+  const monogram = initials ? Array.from(initials)[0] : undefined;
+  const showMonogram = !showImage && Boolean(monogram);
+  const tone = showMonogram
+    ? senderAvatarToneIndex(conversation.conversationId || conversation.title || "")
+    : undefined;
 
   return (
     <span
       className="cxc-tree-visual cxc-tree-conv-visual"
       data-conversation-kind={conversation.kind}
       data-pinned={pinned ? "true" : undefined}
+      data-avatar-monogram={showMonogram ? "true" : undefined}
+      data-avatar-tone={showMonogram ? tone : undefined}
     >
-      {src && !imgFailed
+      {showImage
         ? (
           <img
             className="cxc-tree-avatar"
@@ -266,7 +286,9 @@ export function ConversationTreeVisual({
             onError={() => setImgFailed(true)}
           />
         )
-        : <Icon name={iconName} className="cxc-tree-glyph cxc-tree-conv-icon" />}
+        : showMonogram
+        ? <span className="cxc-tree-conv-monogram">{monogram}</span>
+        : <Icon name="host:chat" className="cxc-tree-glyph cxc-tree-conv-icon" />}
       {pinned ? <TreeCornerPinBadge locale={locale} /> : null}
     </span>
   );

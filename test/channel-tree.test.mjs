@@ -65,8 +65,10 @@ const hooks = registerHooks({
 });
 
 const workspaceModel = await import("../dist/workspace-model.js");
+const chatApi = await import("../dist/channel-chat-api.js");
 const treeConversations = await import("../dist/channel-tree-conversations.js");
 const { ChannelSidebar } = await import("../dist/pages/channel-sidebar.js");
+const { ConversationTreeVisual } = await import("../dist/pages/channel-sidebar-tree.js");
 const { ChannelTreeContextMenu, DeviceFolderContextMenu } = await import("../dist/pages/channel-device-visibility.js");
 hooks.deregister();
 
@@ -592,4 +594,61 @@ test("ChannelSidebar sorts pinned devices, bots, and conversations first across 
   assert.match(convMenuHtml, /置顶该聊天/);
   assert.match(convMenuHtml, /data-conv-context-action="settings"/);
   assert.match(convMenuHtml, /群聊设置/);
+});
+
+test("ConversationTreeVisual renders colored initial monogram for DM without avatar and keeps host:chat for groups", () => {
+  const dmTone = chatApi.senderAvatarToneIndex("oc_dm_feng");
+  const dmHtml = renderToStaticMarkup(
+    createElement(ConversationTreeVisual, {
+      conversation: {
+        conversationId: "oc_dm_feng",
+        kind: "direct",
+        title: "奉天",
+      },
+      locale: "zh-CN",
+    }),
+  );
+  assert.match(dmHtml, /data-avatar-monogram="true"/);
+  assert.match(dmHtml, new RegExp(`data-avatar-tone="${dmTone}"`));
+  assert.match(dmHtml, /<span class="cxc-tree-conv-monogram">奉<\/span>/);
+  assert.doesNotMatch(dmHtml, /data-icon="account"/);
+
+  const latinDmHtml = renderToStaticMarkup(
+    createElement(ConversationTreeVisual, {
+      conversation: {
+        conversationId: "oc_dm_alice",
+        kind: "direct",
+        title: "Alice Smith",
+      },
+      locale: "en",
+    }),
+  );
+  assert.match(latinDmHtml, /<span class="cxc-tree-conv-monogram">A<\/span>/);
+
+  const dmWithAvatarHtml = renderToStaticMarkup(
+    createElement(ConversationTreeVisual, {
+      conversation: {
+        conversationId: "oc_dm_img",
+        kind: "direct",
+        title: "奉天",
+        avatarUrl: "https://example.com/feng.png",
+      },
+      locale: "zh-CN",
+    }),
+  );
+  assert.match(dmWithAvatarHtml, /src="https:\/\/example\.com\/feng\.png"/);
+  assert.doesNotMatch(dmWithAvatarHtml, /data-avatar-monogram="true"/);
+
+  const groupHtml = renderToStaticMarkup(
+    createElement(ConversationTreeVisual, {
+      conversation: {
+        conversationId: "oc_group_1",
+        kind: "group",
+        title: "联调测试群",
+      },
+      locale: "zh-CN",
+    }),
+  );
+  assert.doesNotMatch(groupHtml, /data-avatar-monogram="true"/);
+  assert.match(groupHtml, /data-icon="host:chat"/);
 });

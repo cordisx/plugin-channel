@@ -1,5 +1,5 @@
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "cordisx/react";
+import { Fragment, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "cordisx/react";
 import { Button, EmptyState, Icon, type MarkdownEditorHandle } from "cordisx/ui";
 import {
   buildConversationDeepLink,
@@ -7,6 +7,8 @@ import {
   type MeshChannelBindingItem,
   type MeshChannelConversationItem,
   type MeshChannelMessageItem,
+  senderAvatarInitials,
+  senderAvatarToneIndex,
 } from "../channel-chat-api.js";
 import {
   type ChannelChatCapabilities,
@@ -17,7 +19,7 @@ import {
 } from "../channel-chat-features.js";
 import { resolveIconButton, resolvePopover } from "../host-workspace.js";
 import { copy, type CopyKey } from "../locales.js";
-import type { MeshChannelNode } from "../mesh-channels.js";
+import { formatDeviceGroupLabel, type MeshChannelNode } from "../mesh-channels.js";
 import { ChannelChatComposer } from "./channel-chat-composer.js";
 import { ChannelChatContextMenu, type ChannelChatContextMenuState } from "./channel-chat-context-menu.js";
 import { ChannelChatMessageGroup, type ChannelMessageSourceLink } from "./channel-chat-message.js";
@@ -107,24 +109,40 @@ function revokeAttachmentPreviews(items: readonly ChannelPendingAttachment[]): v
 
 export function ConversationAvatar({
   conversation,
+  fallbackAvatarUrl,
   size = 28,
 }: {
-  readonly conversation: Pick<MeshChannelConversationItem, "kind" | "avatar" | "avatarUrl" | "title">;
+  readonly conversation:
+    & Pick<MeshChannelConversationItem, "kind" | "avatar" | "avatarUrl" | "title">
+    & Partial<Pick<MeshChannelConversationItem, "conversationId">>;
+  readonly fallbackAvatarUrl?: string | undefined;
   readonly size?: 28 | 32;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
   const src = conversation.avatar
     ? rasterDataUrl(conversation.avatar.mediaType, conversation.avatar.data)
-    : conversation.avatarUrl;
-  const iconName = conversation.kind === "direct" ? "account" : "host:chat";
+    : (conversation.avatarUrl ?? fallbackAvatarUrl);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+  const showImage = Boolean(src && !imgFailed);
+  const monogram = conversation.kind === "direct"
+    ? senderAvatarInitials(conversation.title, false)
+    : undefined;
+  const showMonogram = !showImage && Boolean(monogram);
+  const tone = showMonogram
+    ? senderAvatarToneIndex(conversation.conversationId || conversation.title)
+    : undefined;
   return (
     <span
-      className="cxc-chat-conv-avatar"
+      className={showMonogram ? "cxc-chat-conv-avatar cxc-chat-avatar-monogram" : "cxc-chat-conv-avatar"}
       data-kind={conversation.kind}
       data-size={size}
+      data-avatar-monogram={showMonogram ? "true" : undefined}
+      data-avatar-tone={showMonogram ? tone : undefined}
       aria-hidden="true"
     >
-      {src && !imgFailed
+      {showImage
         ? (
           <img
             className="cxc-chat-conv-avatar-img"
@@ -134,7 +152,9 @@ export function ConversationAvatar({
             onError={() => setImgFailed(true)}
           />
         )
-        : <Icon name={iconName} className="cxc-chat-conv-avatar-icon" />}
+        : showMonogram
+        ? <span className="cxc-chat-avatar-initials">{monogram}</span>
+        : <Icon name="host:chat" className="cxc-chat-conv-avatar-icon" />}
     </span>
   );
 }
@@ -445,6 +465,33 @@ export function ChannelChatStream({
       </button>
     );
 
+  const dmHeaderAvatarFallback = useMemo(() => {
+    if (!conversation || conversation.kind !== "direct") return undefined;
+    if (conversation.avatar || conversation.avatarUrl) return undefined;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i]!;
+      const outbound = msg.direction === "outbound" || msg.isBot || msg.senderRole === "bot";
+      if (!outbound && msg.senderRole !== "system" && msg.senderAvatar) {
+        return msg.senderAvatar;
+      }
+    }
+    return undefined;
+  }, [conversation, messages]);
+
+  const showBreadcrumb = Boolean(conversation && (listCollapsed || narrow));
+  const breadcrumbBackLabel = copy(locale, narrow ? "sidebar.back" : "sidebar.expand");
+  const handleBreadcrumbNavigate = narrow ? onReturnToList : onExpandList;
+  const breadcrumbPrefixes = useMemo(() => {
+    if (!conversation || !showBreadcrumb) return [];
+    const segments: Array<{ readonly kind: "device" | "bot"; readonly label: string }> = [];
+    if (groupedByDevice) {
+      const nodeLabel = node.isSelf ? formatDeviceGroupLabel(node, locale) : node.displayName;
+      if (nodeLabel.trim() !== "") segments.push({ kind: "device", label: nodeLabel });
+    }
+    if (botDisplayName.trim() !== "") segments.push({ kind: "bot", label: botDisplayName });
+    return segments;
+  }, [conversation, showBreadcrumb, groupedByDevice, node, locale, botDisplayName]);
+
   const leadingNav = narrow || listCollapsed
     ? (
       <DetailLeadingNavButton
@@ -708,13 +755,40 @@ export function ChannelChatStream({
           {conversation
             ? (
               <>
-                <ConversationAvatar conversation={conversation} size={28} />
-                <div className="cxc-chat-header-title-wrap">
-                  <h2 className="cxc-detail-title">{conversation.title}</h2>
-                  <span className="cxc-chat-kind-tag" data-kind={conversation.kind}>
-                    {copy(locale, `conversation.kind.${conversation.kind}`)}
-                  </span>
-                </div>
+                <ConversationAvatar
+                  conversation={conversation}
+                  fallbackAvatarUrl={dmHeaderAvatarFallback}
+                  size={28}
+                />
+                {showBreadcrumb
+                  ? (
+                    <nav
+                      className="cxc-chat-header-breadcrumb"
+                      data-channel-breadcrumb="true"
+                      aria-label={copy(locale, "chat.breadcrumb")}
+                    >
+                      {breadcrumbPrefixes.map(segment => (
+                        <Fragment key={segment.kind}>
+                          <button
+                            type="button"
+                            className="cxc-chat-breadcrumb-btn"
+                            data-channel-breadcrumb-segment={segment.kind}
+                            title={`${segment.label} · ${breadcrumbBackLabel}`}
+                            onClick={handleBreadcrumbNavigate}
+                          >
+                            {segment.label}
+                          </button>
+                          <span className="cxc-chat-breadcrumb-sep" aria-hidden="true">/</span>
+                        </Fragment>
+                      ))}
+                      <h2 className="cxc-detail-title">{conversation.title}</h2>
+                    </nav>
+                  )
+                  : (
+                    <div className="cxc-chat-header-title-wrap">
+                      <h2 className="cxc-detail-title">{conversation.title}</h2>
+                    </div>
+                  )}
               </>
             )
             : (
