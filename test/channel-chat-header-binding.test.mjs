@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createRequire, registerHooks } from "node:module";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -115,7 +116,7 @@ const hooks = registerHooks({
 });
 
 const chatApi = await import("../dist/channel-chat-api.js");
-const { ChannelChatStream } = await import("../dist/pages/channel-chat-stream.js");
+const { ChannelChatStream, ConversationAvatar } = await import("../dist/pages/channel-chat-stream.js");
 const stubUi = await import("cordisx/ui");
 hooks.deregister();
 
@@ -520,4 +521,193 @@ test("ChannelChatStream multiple bindings toggle popover menu, open chosen bindi
     globalThis.document = prevDocument;
     stubUi.__setHeaderBindingUi({ iconButton: true, popover: true });
   }
+});
+
+test("ChannelChatStream omits kind tag, shows interactive breadcrumb only when sidebar is collapsed or narrow", async () => {
+  const chatCss = await readFile(new URL("../src/channel-chat.css", import.meta.url), "utf8");
+  assert.doesNotMatch(chatCss, /\.cxc-chat-kind-tag\b/);
+
+  // Expanded desktop sidebar: clean title without kind tag or breadcrumb.
+  const expandedHtml = renderToStaticMarkup(createElement(
+    ChannelChatStream,
+    makeStreamProps({
+      conversationId: "oc_dm_feng",
+      bindings: [],
+      onOpenSession() {},
+    }),
+  ));
+  assert.doesNotMatch(expandedHtml, /cxc-chat-kind-tag/);
+  assert.doesNotMatch(expandedHtml, /data-channel-breadcrumb="true"/);
+  assert.doesNotMatch(expandedHtml, /私聊|群聊/);
+
+  // Collapsed desktop sidebar with groupedByDevice=true (self node -> 本机).
+  let expandedCalls = 0;
+  let returnCalls = 0;
+  const selfCollapsedProps = {
+    ...makeStreamProps({
+      conversationId: "oc_dm_feng",
+      bindings: [],
+      onOpenSession() {},
+    }),
+    groupedByDevice: true,
+    listCollapsed: true,
+    narrow: false,
+    conversation: {
+      conversationId: "oc_dm_feng",
+      externalConversationId: "oc_dm_feng",
+      kind: "direct",
+      title: "奉天",
+      bindingCount: 0,
+      receivedCount: 1,
+      sentCount: 0,
+    },
+    onExpandList() {
+      expandedCalls += 1;
+    },
+    onReturnToList() {
+      returnCalls += 1;
+    },
+  };
+  const selfCollapsedHtml = renderToStaticMarkup(createElement(ChannelChatStream, selfCollapsedProps));
+  assert.doesNotMatch(selfCollapsedHtml, /cxc-chat-kind-tag/);
+  assert.match(selfCollapsedHtml, /<nav[^>]*data-channel-breadcrumb="true"/);
+  assert.match(selfCollapsedHtml, /data-channel-breadcrumb-segment="device"[^>]*>本机<\/button>/);
+  assert.match(selfCollapsedHtml, /data-channel-breadcrumb-segment="bot"[^>]*>飞书助手<\/button>/);
+  assert.match(selfCollapsedHtml, /<h2 class="cxc-detail-title">奉天<\/h2>/);
+  assert.equal((selfCollapsedHtml.match(/class="cxc-chat-breadcrumb-sep"/g) ?? []).length, 2);
+
+  // Clicking earlier breadcrumb segments triggers onExpandList when desktop-collapsed.
+  const desktopHarness = createInteractiveHarness(() => createElement(ChannelChatStream, selfCollapsedProps));
+  try {
+    desktopHarness.render();
+    const deviceBtn = desktopHarness.findOne(n => n.props["data-channel-breadcrumb-segment"] === "device");
+    const botBtn = desktopHarness.findOne(n => n.props["data-channel-breadcrumb-segment"] === "bot");
+    assert.ok(deviceBtn && botBtn);
+    deviceBtn.props.onClick();
+    botBtn.props.onClick();
+    assert.equal(expandedCalls, 2);
+    assert.equal(returnCalls, 0);
+  } finally {
+    desktopHarness.unmount();
+  }
+
+  // Collapsed remote node with groupedByDevice=true uses remote node displayName.
+  const remoteCollapsedHtml = renderToStaticMarkup(createElement(ChannelChatStream, {
+    ...selfCollapsedProps,
+    node: { nodeId: "node-gear", isSelf: false, displayName: "gear-dev", online: true },
+  }));
+  assert.match(remoteCollapsedHtml, /data-channel-breadcrumb-segment="device"[^>]*>gear-dev<\/button>/);
+  assert.match(remoteCollapsedHtml, /data-channel-breadcrumb-segment="bot"[^>]*>飞书助手<\/button>/);
+
+  // Narrow mode with groupedByDevice=false renders [bot, conversation] and clicks call onReturnToList.
+  const narrowProps = {
+    ...selfCollapsedProps,
+    groupedByDevice: false,
+    listCollapsed: false,
+    narrow: true,
+  };
+  const narrowHtml = renderToStaticMarkup(createElement(ChannelChatStream, narrowProps));
+  assert.match(narrowHtml, /data-channel-breadcrumb="true"/);
+  assert.doesNotMatch(narrowHtml, /data-channel-breadcrumb-segment="device"/);
+  assert.match(narrowHtml, /data-channel-breadcrumb-segment="bot"[^>]*>飞书助手<\/button>/);
+  assert.equal((narrowHtml.match(/class="cxc-chat-breadcrumb-sep"/g) ?? []).length, 1);
+
+  const narrowHarness = createInteractiveHarness(() => createElement(ChannelChatStream, narrowProps));
+  try {
+    narrowHarness.render();
+    const botBtn = narrowHarness.findOne(n => n.props["data-channel-breadcrumb-segment"] === "bot");
+    assert.ok(botBtn);
+    botBtn.props.onClick();
+    assert.equal(returnCalls, 1);
+  } finally {
+    narrowHarness.unmount();
+  }
+});
+
+test("DM header avatar renders colored initial monogram fallback and reuses incoming user senderAvatar", () => {
+  const dmConv = {
+    conversationId: "oc_dm_feng",
+    externalConversationId: "oc_dm_feng",
+    kind: "direct",
+    title: "奉天",
+    bindingCount: 0,
+    receivedCount: 1,
+    sentCount: 1,
+  };
+  const expectedTone = chatApi.senderAvatarToneIndex("oc_dm_feng");
+
+  // Direct chat without avatar renders monogram initial instead of 3-people account icon.
+  const monogramHtml = renderToStaticMarkup(createElement(ConversationAvatar, {
+    conversation: dmConv,
+    size: 28,
+  }));
+  assert.match(monogramHtml, /data-avatar-monogram="true"/);
+  assert.match(monogramHtml, new RegExp(`data-avatar-tone="${expectedTone}"`));
+  assert.match(monogramHtml, /<span class="cxc-chat-avatar-initials">奉<\/span>/);
+  assert.doesNotMatch(monogramHtml, /data-icon="account"/);
+
+  // Outbound bot senderAvatar must NOT be used as the DM peer avatar.
+  const botOnlyStreamHtml = renderToStaticMarkup(createElement(ChannelChatStream, {
+    ...makeStreamProps({ conversationId: "oc_dm_feng", bindings: [], onOpenSession() {} }),
+    conversation: dmConv,
+    messages: [
+      {
+        messageId: "om_bot_1",
+        direction: "outbound",
+        isBot: true,
+        senderRole: "bot",
+        senderName: "飞书助手",
+        senderAvatar: "https://example.com/bot.png",
+        text: "你好",
+        occurredAt: "2026-12-21T07:00:00.000Z",
+      },
+    ],
+  }));
+  const botOnlyHeader = botOnlyStreamHtml.match(/<header[\s\S]*?<\/header>/)?.[0] ?? "";
+  assert.doesNotMatch(botOnlyHeader, /https:\/\/example\.com\/bot\.png/);
+  assert.match(botOnlyHeader, /data-avatar-monogram="true"/);
+  assert.match(botOnlyHeader, />奉</);
+
+  // Incoming user message senderAvatar IS reused in DM header avatar.
+  const reusedStreamHtml = renderToStaticMarkup(createElement(ChannelChatStream, {
+    ...makeStreamProps({ conversationId: "oc_dm_feng", bindings: [], onOpenSession() {} }),
+    conversation: dmConv,
+    messages: [
+      {
+        messageId: "om_user_old",
+        direction: "inbound",
+        isBot: false,
+        senderRole: "user",
+        senderName: "奉天",
+        senderAvatar: "https://example.com/feng-old.png",
+        text: "hi",
+        occurredAt: "2026-12-21T07:00:00.000Z",
+      },
+      {
+        messageId: "om_user_new",
+        direction: "inbound",
+        isBot: false,
+        senderRole: "user",
+        senderName: "奉天",
+        senderAvatar: "https://example.com/feng-new.png",
+        text: "hello",
+        occurredAt: "2026-12-21T07:01:00.000Z",
+      },
+    ],
+  }));
+  const reusedHeader = reusedStreamHtml.match(/<header[\s\S]*?<\/header>/)?.[0] ?? "";
+  assert.match(reusedHeader, /src="https:\/\/example\.com\/feng-new\.png"/);
+  assert.doesNotMatch(reusedHeader, /data-avatar-monogram="true"/);
+
+  // Group chat without avatar still falls back to host:chat icon (no monogram).
+  const groupHtml = renderToStaticMarkup(createElement(ConversationAvatar, {
+    conversation: {
+      conversationId: "oc_grp_1",
+      kind: "group",
+      title: "需求对齐群",
+    },
+    size: 28,
+  }));
+  assert.doesNotMatch(groupHtml, /data-avatar-monogram="true"/);
+  assert.match(groupHtml, /data-icon="host:chat"/);
 });
