@@ -308,16 +308,16 @@ export function ChannelChatMessageRow({
                 </div>
               )
               : null}
-          </div>
 
-          <ChannelReactionPills
-            messageId={message.messageId}
-            reactions={message.reactions}
-            canReact={canReact}
-            onToggleReaction={onToggleReaction
-              ? (emojiType, existingId) => onToggleReaction(message, emojiType, existingId)
-              : undefined}
-          />
+            <ChannelReactionPills
+              messageId={message.messageId}
+              reactions={message.reactions}
+              canReact={canReact}
+              onToggleReaction={onToggleReaction
+                ? (emojiType, existingId) => onToggleReaction(message, emojiType, existingId)
+                : undefined}
+            />
+          </div>
 
           {message.localError
             ? (
