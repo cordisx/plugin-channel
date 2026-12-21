@@ -68,7 +68,7 @@ const workspaceModel = await import("../dist/workspace-model.js");
 const chatApi = await import("../dist/channel-chat-api.js");
 const treeConversations = await import("../dist/channel-tree-conversations.js");
 const { ChannelSidebar } = await import("../dist/pages/channel-sidebar.js");
-const { ConversationTreeVisual } = await import("../dist/pages/channel-sidebar-tree.js");
+const { ChannelTreeGroupRow, ConversationTreeVisual } = await import("../dist/pages/channel-sidebar-tree.js");
 const { ChannelTreeContextMenu, DeviceFolderContextMenu } = await import("../dist/pages/channel-device-visibility.js");
 hooks.deregister();
 
@@ -651,4 +651,216 @@ test("ConversationTreeVisual renders colored initial monogram for DM without ava
   );
   assert.doesNotMatch(groupHtml, /data-avatar-monogram="true"/);
   assert.match(groupHtml, /data-icon="host:chat"/);
+});
+
+test("collapsed device and bot tree rows display inline selected paths with active-ancestor highlight", () => {
+  // Pure helper behavior.
+  assert.deepEqual(
+    treeConversations.buildCollapsedSelectedPath(["二介", "二介", "奉自利"]),
+    { segments: ["二介", "二介", "奉自利"], fullTitle: "二介 / 二介 / 奉自利" },
+  );
+  assert.deepEqual(
+    treeConversations.buildCollapsedSelectedPath(["二介", "奉自利"], ["二介", "二介", "奉自利"]),
+    { segments: ["二介", "奉自利"], fullTitle: "二介 / 二介 / 奉自利" },
+  );
+  assert.deepEqual(
+    treeConversations.buildCollapsedSelectedPath(["二介", "二介", ""]),
+    { segments: ["二介", "二介"], fullTitle: "二介 / 二介" },
+  );
+  assert.equal(treeConversations.buildCollapsedSelectedPath(["二介"]), undefined);
+
+  const erjieBot = {
+    ...botA,
+    connectionToken: "conn-erjie-path",
+    displayName: "二介",
+    appId: "cli_erjie_path",
+  };
+  const erjieNode = {
+    ...localNode,
+    nodeId: "node-erjie-path",
+    displayName: "二介",
+    isSelf: false,
+    online: true,
+    accounts: [erjieBot],
+  };
+  const fengConv = {
+    conversationId: "oc_feng_zili",
+    externalConversationId: "oc_feng_zili",
+    kind: "direct",
+    title: "奉自利",
+    bindingCount: 0,
+    receivedCount: 2,
+    sentCount: 1,
+  };
+  const conversationsByBot = {
+    "node-erjie-path::conn-erjie-path": {
+      items: [fengConv],
+      loading: false,
+      loadingMore: false,
+      loaded: true,
+      failed: false,
+      unsupported: false,
+      usingLocalFallback: false,
+    },
+  };
+
+  const baseProps = {
+    accounts: [botA, erjieBot],
+    totalCount: 2,
+    selectedToken: erjieBot.connectionToken,
+    selectedNodeId: erjieNode.nodeId,
+    selectedConversationId: fengConv.conversationId,
+    devices: [localNode, erjieNode],
+    deviceGroups: [
+      { node: localNode, accounts: [botA] },
+      { node: erjieNode, accounts: [erjieBot] },
+    ],
+    conversationsByBot,
+    groupedByDevice: true,
+    treeDepth: 3,
+    locale: "zh-CN",
+    query: "",
+    onQueryChange() {},
+    stateFilter: "all",
+    onStateFilterChange() {},
+    headerHosted: true,
+    canCreate: true,
+    canOpenSettings: false,
+    settingsLabelKey: "settings.title",
+    onSelect() {},
+    onSelectConversation() {},
+    onOpenBotSettings() {},
+  };
+
+  const origSessionStorageDesc = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const mockStore = new Map();
+  const mockSessionStorage = {
+    getItem: key => mockStore.get(key) ?? null,
+    setItem: (key, value) => mockStore.set(key, value),
+    removeItem: key => mockStore.delete(key),
+    clear: () => mockStore.clear(),
+  };
+  Object.defineProperty(globalThis, "sessionStorage", {
+    value: mockSessionStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    // 1. Device node collapsed with active conversation -> x / y / z (二介 / 二介 / 奉自利)
+    workspaceModel.writeCollapsedDevices({ [erjieNode.nodeId]: true }, mockSessionStorage);
+    const collapsedDeviceHtml = renderToStaticMarkup(
+      createElement(ChannelSidebar, {
+        ...baseProps,
+        expandedBots: { "node-erjie-path::conn-erjie-path": true },
+      }),
+    );
+    assert.match(
+      collapsedDeviceHtml,
+      /data-expanded="false"[^>]*data-contains-selected="true"[^>]*data-device-group="node-erjie-path"/,
+    );
+    assert.match(collapsedDeviceHtml, /aria-label="二介 \/ 二介 \/ 奉自利"/);
+    assert.match(collapsedDeviceHtml, /class="cxc-tree-collapsed-path" title="二介 \/ 二介 \/ 奉自利"/);
+    const collapsedDeviceText = collapsedDeviceHtml
+      .match(/<span class="cxc-tree-collapsed-path"[^>]*>([\s\S]*?)<\/span>(?=<\/span><span class="cxc-tree-chevron")/)
+      ?.[1]
+      ?.replace(/<[^>]+>/g, "");
+    assert.equal(collapsedDeviceText, "二介 / 二介 / 奉自利");
+    assert.match(collapsedDeviceHtml, /class="cxc-tree-collapsed-path-sep" aria-hidden="true"> \/ <\/span>/);
+    assert.match(
+      collapsedDeviceHtml,
+      /class="cxc-tree-collapsed-path-segment cxc-tree-collapsed-path-leaf" data-path-segment="leaf">奉自利<\/span>/,
+    );
+    // Unselected device stays clean without data-contains-selected.
+    assert.doesNotMatch(collapsedDeviceHtml, /data-contains-selected="true"[^>]*data-device-group="node-local"/);
+
+    // 1b. Device node collapsed with bot selected and no conversation -> x / y (二介 / 二介)
+    const collapsedDeviceNoConvHtml = renderToStaticMarkup(
+      createElement(ChannelSidebar, {
+        ...baseProps,
+        selectedConversationId: undefined,
+      }),
+    );
+    assert.match(collapsedDeviceNoConvHtml, /data-contains-selected="true"[^>]*data-device-group="node-erjie-path"/);
+    assert.match(collapsedDeviceNoConvHtml, /class="cxc-tree-collapsed-path" title="二介 \/ 二介"/);
+    const noConvText = collapsedDeviceNoConvHtml
+      .match(/<span class="cxc-tree-collapsed-path"[^>]*>([\s\S]*?)<\/span>(?=<\/span><span class="cxc-tree-chevron")/)
+      ?.[1]
+      ?.replace(/<[^>]+>/g, "");
+    assert.equal(noConvText, "二介 / 二介");
+
+    // 2. Device node expanded, bot node collapsed -> y / z (二介 / 奉自利) on bot row with full x / y / z title
+    workspaceModel.writeCollapsedDevices({ [erjieNode.nodeId]: false }, mockSessionStorage);
+    const collapsedBotHtml = renderToStaticMarkup(
+      createElement(ChannelSidebar, {
+        ...baseProps,
+        expandedBots: { "node-erjie-path::conn-erjie-path": false },
+      }),
+    );
+    assert.doesNotMatch(collapsedBotHtml, /data-contains-selected="true"[^>]*data-device-group="node-erjie-path"/);
+    assert.match(
+      collapsedBotHtml,
+      /data-expanded="false"[^>]*data-contains-selected="true"[^>]*data-channel-bot-group="true"/,
+    );
+    assert.match(collapsedBotHtml, /class="cxc-tree-collapsed-path" title="二介 \/ 二介 \/ 奉自利"/);
+    const collapsedBotText = collapsedBotHtml
+      .match(/<span class="cxc-tree-collapsed-path"[^>]*>([\s\S]*?)<\/span>(?=<\/span><span class="cxc-tree-chevron")/)
+      ?.[1]
+      ?.replace(/<[^>]+>/g, "");
+    assert.equal(collapsedBotText, "二介 / 奉自利");
+    assert.match(
+      collapsedBotHtml,
+      /class="cxc-tree-collapsed-path-segment cxc-tree-collapsed-path-leaf" data-path-segment="leaf">奉自利<\/span>/,
+    );
+
+    // 3. Both device and bot expanded -> no collapsed inline path, conversation leaf highlighted normally
+    const bothExpandedHtml = renderToStaticMarkup(
+      createElement(ChannelSidebar, {
+        ...baseProps,
+        expandedBots: { "node-erjie-path::conn-erjie-path": true },
+      }),
+    );
+    assert.doesNotMatch(bothExpandedHtml, /data-contains-selected="true"/);
+    assert.doesNotMatch(bothExpandedHtml, /cxc-tree-collapsed-path/);
+    assert.match(bothExpandedHtml, /data-selected="true"[^>]*data-channel-conversation-leaf="oc_feng_zili"/);
+
+    // 4. Host NavTreeGroup integration receives data-contains-selected, toggleLabel, title, and collapsed path label
+    const hostGroupHtml = renderToStaticMarkup(
+      createElement(ChannelTreeGroupRow, {
+        HostNavTree: {
+          NavTree: ({ children }) => createElement("div", { className: "cxh-nav-tree" }, children),
+          NavTreeGroup: ({ label, toggleLabel, children, ...rest }) =>
+            createElement(
+              "div",
+              { className: "cxh-nav-tree-group", "aria-label": toggleLabel, ...rest },
+              createElement("span", { className: "cxh-nav-tree-group-label" }, label),
+              children,
+            ),
+          NavTreeItem: ({ label }) => createElement("button", { type: "button" }, label),
+        },
+        id: "node-erjie-path",
+        label: "二介",
+        expanded: false,
+        active: true,
+        collapsedPath: { segments: ["二介", "二介", "奉自利"], fullTitle: "二介 / 二介 / 奉自利" },
+        icon: createElement("span", null, "icon"),
+        actionCount: 2,
+        className: "cxc-channel-device-group",
+        dataAttributes: { "data-device-group": "node-erjie-path" },
+        onExpandedChange() {},
+        children: null,
+      }),
+    );
+    assert.match(hostGroupHtml, /data-contains-selected="true"/);
+    assert.match(hostGroupHtml, /data-action-count="2"/);
+    assert.match(hostGroupHtml, /aria-label="二介 \/ 二介 \/ 奉自利"/);
+    assert.match(hostGroupHtml, /title="二介 \/ 二介 \/ 奉自利"/);
+    assert.match(hostGroupHtml, /class="cxc-tree-collapsed-path"/);
+  } finally {
+    if (origSessionStorageDesc) {
+      Object.defineProperty(globalThis, "sessionStorage", origSessionStorageDesc);
+    } else {
+      delete globalThis.sessionStorage;
+    }
+  }
 });

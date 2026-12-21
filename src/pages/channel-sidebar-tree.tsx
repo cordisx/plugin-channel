@@ -1,6 +1,14 @@
 import type { BrandIconV1 } from "@cordisx/protocol/brand-icon/v1";
 import type { ChannelManagerAccountV4 } from "@cordisx/protocol/channel-manager/v3";
-import { type HTMLAttributes, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "cordisx/react";
+import {
+  Fragment,
+  type HTMLAttributes,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "cordisx/react";
 import { Icon } from "cordisx/ui";
 import {
   formatRelativeChatTime,
@@ -17,6 +25,7 @@ import {
   updateDeviceTreeOrder,
   writeTreeOrder,
 } from "../channel-tree-order.js";
+import type { CollapsedSelectedPath } from "../channel-tree-conversations.js";
 import type { HostBrandIconComponent, HostIconButtonComponent, HostNavTreePrimitives } from "../host-workspace.js";
 import { copy } from "../locales.js";
 import type { MeshChannelNode } from "../mesh-channels.js";
@@ -671,6 +680,27 @@ export function ChannelConversationTreeLeaf({
   );
 }
 
+function CollapsedPathLabel({ path }: { readonly path: CollapsedSelectedPath }) {
+  const lastIndex = path.segments.length - 1;
+  return (
+    <span className="cxc-tree-collapsed-path" title={path.fullTitle}>
+      {path.segments.map((segment, index) => (
+        <Fragment key={`${index}:${segment}`}>
+          {index > 0 ? <span className="cxc-tree-collapsed-path-sep" aria-hidden="true">{" / "}</span> : null}
+          <span
+            className={index === lastIndex
+              ? "cxc-tree-collapsed-path-segment cxc-tree-collapsed-path-leaf"
+              : "cxc-tree-collapsed-path-segment"}
+            data-path-segment={index === lastIndex ? "leaf" : "ancestor"}
+          >
+            {segment}
+          </span>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
 export function ChannelTreeGroupRow({
   HostNavTree,
   id,
@@ -679,6 +709,7 @@ export function ChannelTreeGroupRow({
   icon,
   expanded,
   active,
+  collapsedPath,
   pinned = false,
   actions,
   actionCount = 0,
@@ -701,6 +732,7 @@ export function ChannelTreeGroupRow({
   readonly icon: ReactNode;
   readonly expanded: boolean;
   readonly active: boolean;
+  readonly collapsedPath?: CollapsedSelectedPath | undefined;
   readonly pinned?: boolean;
   readonly actions?: ReactNode;
   readonly actionCount?: number;
@@ -717,6 +749,11 @@ export function ChannelTreeGroupRow({
     | undefined;
   readonly children: ReactNode;
 }) {
+  const showCollapsedPath = !expanded && collapsedPath !== undefined && collapsedPath.segments.length >= 2;
+  const containsSelected = showCollapsedPath;
+  const resolvedTitle = showCollapsedPath ? collapsedPath.fullTitle : title;
+  const displayLabel: ReactNode = showCollapsedPath ? <CollapsedPathLabel path={collapsedPath} /> : label;
+  const toggleLabel = showCollapsedPath ? collapsedPath.fullTitle : label;
   const dragProps = dragBindings
     ? {
       draggable: dragBindings.draggable,
@@ -735,16 +772,19 @@ export function ChannelTreeGroupRow({
     return (
       <NavTreeGroup
         id={id}
-        label={label}
+        label={displayLabel}
+        {...(showCollapsedPath ? { toggleLabel } : {})}
         icon={icon}
         expanded={expanded}
         active={active}
         {...(className === undefined ? {} : { className })}
-        {...(title === undefined ? {} : { title })}
+        {...(resolvedTitle === undefined ? {} : { title: resolvedTitle })}
         {...(actions === undefined ? {} : { actions })}
         {...(onContextMenu === undefined ? {} : { onContextMenu })}
+        {...(actionCount > 0 ? { "data-action-count": String(actionCount) } : {})}
         {...(menuOpen ? { "data-menu-open": "true" } : {})}
         {...(pinned ? { "data-pinned": "true" } : {})}
+        {...(containsSelected ? { "data-contains-selected": "true" } : {})}
         {...dragProps}
         {...dataAttributes}
         onExpandedChange={onExpandedChange}
@@ -758,9 +798,11 @@ export function ChannelTreeGroupRow({
     <div
       className={className ? `cxc-tree-group-fallback ${className}` : "cxc-tree-group-fallback"}
       role="group"
-      aria-label={label}
+      aria-label={toggleLabel}
       data-expanded={expanded ? "true" : "false"}
       data-has-active={active ? "true" : undefined}
+      data-contains-selected={containsSelected ? "true" : undefined}
+      data-action-count={actionCount > 0 ? String(actionCount) : undefined}
       data-menu-open={menuOpen ? "true" : undefined}
       data-pinned={pinned ? "true" : undefined}
       {...dragProps}
@@ -778,7 +820,7 @@ export function ChannelTreeGroupRow({
         <button
           type="button"
           className={toggleClassName ? `cxc-tree-group-toggle ${toggleClassName}` : "cxc-tree-group-toggle"}
-          title={title}
+          title={resolvedTitle}
           aria-expanded={expanded}
           {...toggleDataAttributes}
           onClick={() => onExpandedChange(!expanded)}
@@ -794,7 +836,7 @@ export function ChannelTreeGroupRow({
         >
           <span className="cxc-tree-group-icon" aria-hidden="true">{icon}</span>
           <span className="cxc-tree-group-heading">
-            <span className="cxc-tree-group-label">{label}</span>
+            <span className="cxc-tree-group-label">{displayLabel}</span>
             <span className="cxc-tree-chevron" data-collapsed={!expanded ? "true" : undefined} aria-hidden="true">
               <Icon name="host:chevron-right" className="cxc-tree-chevron-icon" />
             </span>
