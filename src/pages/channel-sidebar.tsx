@@ -801,6 +801,8 @@ export function ChannelSidebar({
             ? copy(locale, "device.offline")
             : node.loading
             ? copy(locale, "conversation.loading")
+            : node.error === "unsupported"
+            ? copy(locale, "device.unsupported")
             : node.error
             ? copy(locale, "device.unreachable")
             : copy(locale, "device.empty")}

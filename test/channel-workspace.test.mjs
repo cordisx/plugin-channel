@@ -95,7 +95,7 @@ const hooks = registerHooks({
           }
           export function WorkspaceColumns(props) {
             if (!globalThis.__channelEnableWorkspaceColumns) return null;
-            return createElement("div", { "data-host-workspace-columns": "true", "data-middle-collapsible": String(Boolean(props.middleCollapsible)) }, props.middle, props.main);
+            return createElement("div", { "data-host-workspace-columns": "true", "data-middle-collapsible": String(Boolean(props.middleCollapsible)), "data-narrow-view": props.narrowView }, props.middle, props.main);
           }`,
       };
     }
@@ -384,7 +384,9 @@ test("ChannelList renders full-width 2-column IM-first chat workspace (no middle
     const manager = createManager();
     const html = renderToStaticMarkup(createElement(ChannelList, basePageProps(manager)));
     assert.match(html, /data-channel-page="workspace"/);
+    assert.match(html, /data-view="detail"/);
     assert.match(html, /data-host-workspace-columns="true"/);
+    assert.match(html, /data-narrow-view="main"/);
     assert.match(html, /data-channel-sidebar="true"/);
     assert.match(html, /data-channel-tree-depth="2"/);
     assert.match(html, /data-channel-detail-pane="conn-feishu-1"/);
@@ -639,7 +641,9 @@ test("ChannelDetailPane renders narrow back button, desktop expand button, and e
       allowConnectionReconnect: true,
     }),
   );
-  assert.match(narrowHtml, /data-icon="host:back"/);
+  assert.match(narrowHtml, /data-icon="host:sidebar-expand"/);
+  assert.match(narrowHtml, /aria-label="展开连接列表"/);
+  assert.match(narrowHtml, /aria-expanded="false"/);
   assert.match(narrowHtml, /data-field-list="true"/);
   assert.doesNotMatch(narrowHtml, /<style>/);
 

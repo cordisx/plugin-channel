@@ -479,7 +479,7 @@ export function ChannelChatStream({
   }, [conversation, messages]);
 
   const showBreadcrumb = Boolean(conversation && (listCollapsed || narrow));
-  const breadcrumbBackLabel = copy(locale, narrow ? "sidebar.back" : "sidebar.expand");
+  const breadcrumbBackLabel = copy(locale, "sidebar.expand");
   const handleBreadcrumbNavigate = narrow ? onReturnToList : onExpandList;
   const breadcrumbPrefixes = useMemo(() => {
     if (!conversation || !showBreadcrumb) return [];
