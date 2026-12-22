@@ -112,12 +112,13 @@ export function DetailLeadingNavButton({
 }) {
   const HostIconButton = useMemo(() => resolveIconButton(), []);
   if (narrow) {
-    const label = copy(locale, "sidebar.back");
+    const label = copy(locale, "sidebar.expand");
     return HostIconButton
       ? (
         <HostIconButton
-          icon={<Icon name="host:back" className="cxc-toolbar-icon" />}
+          icon={<Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />}
           label={label}
+          aria-expanded="false"
           onClick={onReturnToList}
         />
       )
@@ -127,9 +128,10 @@ export function DetailLeadingNavButton({
           className="cxc-detail-icon-btn"
           aria-label={label}
           title={label}
+          aria-expanded="false"
           onClick={onReturnToList}
         >
-          <Icon name="host:back" className="cxc-toolbar-icon" />
+          <Icon name="host:sidebar-expand" className="cxc-toolbar-icon" />
         </button>
       );
   }

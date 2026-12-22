@@ -124,7 +124,7 @@ export function ChannelList(props: ChannelPageProps) {
   const [deviceFilter, setDeviceFilter] = useState<ChannelDeviceFilter>("all");
   const [searchOpen, setSearchOpen] = useState(false);
   const [narrow, setNarrow] = useState<boolean>(initialNarrowViewport);
-  const [showingDetail, setShowingDetail] = useState(false);
+  const [showingDetail, setShowingDetail] = useState(true);
   const [listCollapsed, setListCollapsed] = useState(false);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
 
