@@ -974,22 +974,20 @@ test("RemoteChannelDetailPane renders icon-only header indicators, top-right Und
   assert.match(offlineHtml, /data-field-list="true"/);
 });
 
-test("ChannelCreate shows target-device selector when multiple devices exist and omits it for single local device", () => {
-  const singleHtml = renderToStaticMarkup(
-    createElement(ChannelCreate, { ...baseProps(), devices: [multiNodes[0]] }),
-  );
+test("ChannelCreate shows target-device selector when multiple devices exist (including empty online peers) and omits it for single local device", () => {
+  const singleHtml = renderToStaticMarkup(createElement(ChannelCreate, { ...baseProps(), devices: [multiNodes[0]] }));
   assert.doesNotMatch(singleHtml, /data-channel-target-device="true"/);
 
-  const multiHtml = renderToStaticMarkup(
-    createElement(ChannelCreate, {
-      ...baseProps(),
-      devices: multiNodes,
-      initialTargetNodeId: "node-gear",
-    }),
-  );
+  const emptyOnlinePeer = { ...multiNodes[1], nodeId: "node-empty-online", displayName: "home-mac-mini", accounts: [] };
+  const multiHtml = renderToStaticMarkup(createElement(ChannelCreate, {
+    ...baseProps(),
+    devices: [multiNodes[0], emptyOnlinePeer, multiNodes[2]],
+    initialTargetNodeId: "node-empty-online",
+  }));
   assert.match(multiHtml, /data-channel-target-device="true"/);
-  assert.match(multiHtml, /data-target-node="node-gear"/);
+  assert.match(multiHtml, /data-target-node="node-empty-online"/);
   assert.match(multiHtml, /本机 · MacBook/);
-  assert.match(multiHtml, /gear-dev/);
-  assert.match(multiHtml, /data-schema-form="channel-create:node-gear:cred"/);
+  assert.match(multiHtml, /home-mac-mini/);
+  assert.doesNotMatch(multiHtml, /offline-box/);
+  assert.match(multiHtml, /data-schema-form="channel-create:node-empty-online:cred"/);
 });

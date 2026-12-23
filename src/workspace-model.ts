@@ -73,6 +73,13 @@ export function shouldGroupByDevice(nodes: readonly Pick<MeshChannelNode, "nodeI
   return nodes.length >= 2;
 }
 
+/** Keep only devices that have at least one configured bot/connection for the Channel sidebar tree. */
+export function filterConfiguredDeviceNodes<T extends Pick<MeshChannelNode, "accounts">>(
+  nodes: readonly T[],
+): readonly T[] {
+  return nodes.filter(node => node.accounts.length > 0);
+}
+
 export function filterVisibleDeviceNodes<T extends Pick<MeshChannelNode, "nodeId">>(
   nodes: readonly T[],
   hiddenNodeIds: readonly string[],

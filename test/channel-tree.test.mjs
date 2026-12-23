@@ -864,3 +864,92 @@ test("collapsed device and bot tree rows display inline selected paths with acti
     }
   }
 });
+
+test("filterConfiguredDeviceNodes hides empty/unsupported/loading/offline devices and flattens tree depth", () => {
+  const unconfiguredDevices = [
+    { ...localNode, nodeId: "node-empty-online", displayName: "home-mac-mini", accounts: [] },
+    {
+      ...localNode,
+      nodeId: "node-loading",
+      displayName: "gcp-personal-relay",
+      isSelf: false,
+      loading: true,
+      accounts: [],
+    },
+    {
+      ...localNode,
+      nodeId: "node-unsupported",
+      displayName: "mbp14",
+      isSelf: false,
+      error: "unsupported",
+      accounts: [],
+    },
+    { ...localNode, nodeId: "node-offline", displayName: "yijie-win", isSelf: false, online: false, accounts: [] },
+  ];
+  const mixed = [localNode, ...unconfiguredDevices];
+
+  const configured = workspaceModel.filterConfiguredDeviceNodes(mixed);
+  assert.deepEqual(configured.map(node => node.nodeId), ["node-local"]);
+  assert.equal(workspaceModel.shouldGroupByDevice(configured), false);
+  assert.equal(treeConversations.resolveChannelTreeDepth(configured), 1);
+
+  const noneConfigured = workspaceModel.filterConfiguredDeviceNodes(unconfiguredDevices);
+  assert.deepEqual(noneConfigured, []);
+
+  // With 0 configured devices (allDevices=[]), sidebar renders accounts.empty + create CTA rather than all-devices-hidden.
+  const emptySidebarHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [],
+      totalCount: 0,
+      selectedToken: undefined,
+      devices: noneConfigured,
+      allDevices: noneConfigured,
+      hiddenNodeIds: [],
+      groupedByDevice: false,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canOpenSettings: false,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+    }),
+  );
+  assert.doesNotMatch(emptySidebarHtml, /data-channel-all-devices-hidden="true"/);
+  assert.doesNotMatch(emptySidebarHtml, /所有设备均已隐藏/);
+  assert.match(emptySidebarHtml, /新建渠道/);
+
+  // Standalone defensive rendering: error === "unsupported" renders device.unsupported rather than device.unreachable.
+  const unsupportedHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      accounts: [botA],
+      totalCount: 1,
+      selectedToken: botA.connectionToken,
+      selectedNodeId: "node-local",
+      devices: [localNode, unconfiguredDevices[2]],
+      treeGroups: [
+        { node: localNode, bots: [{ account: botA, matchedByConversation: false, visibleConversations: undefined }] },
+        { node: unconfiguredDevices[2], bots: [] },
+      ],
+      groupedByDevice: true,
+      treeDepth: 3,
+      locale: "zh-CN",
+      query: "",
+      onQueryChange() {},
+      stateFilter: "all",
+      onStateFilterChange() {},
+      headerHosted: true,
+      canCreate: true,
+      onCreate() {},
+      canOpenSettings: false,
+      settingsLabelKey: "settings.title",
+      onSelect() {},
+    }),
+  );
+  assert.match(unsupportedHtml, /未启用渠道插件。/);
+  assert.doesNotMatch(unsupportedHtml, /暂时无法连接该设备。/);
+});
