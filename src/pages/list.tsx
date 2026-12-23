@@ -36,6 +36,7 @@ import {
   type ChannelPinnedItems,
   type ChannelStateFilter,
   connectionToggleOperation,
+  filterConfiguredDeviceNodes,
   filterVisibleDeviceNodes,
   findConversationPinIndex,
   readHiddenNodeIds,
@@ -86,11 +87,16 @@ export function ChannelList(props: ChannelPageProps) {
   const [hiddenNodeIds, setHiddenNodeIds] = useState<readonly string[]>(() => readHiddenNodeIds());
   const [pinnedItems, setPinnedItems] = useState<ChannelPinnedItems>(() => readPinnedItems());
   const [treeOrder, setTreeOrder] = useState<ChannelTreeOrder>(() => readTreeOrder());
+  const configuredDevices = useMemo(
+    () => filterConfiguredDeviceNodes(devices),
+    [devices],
+  );
   const visibleDevices = useMemo(
-    () => filterVisibleDeviceNodes(devices, hiddenNodeIds),
-    [devices, hiddenNodeIds],
+    () => filterVisibleDeviceNodes(configuredDevices, hiddenNodeIds),
+    [configuredDevices, hiddenNodeIds],
   );
   const groupedByDevice = shouldGroupByDevice(visibleDevices);
+  const hasMultipleDevices = shouldGroupByDevice(devices);
   const treeDepth = resolveChannelTreeDepth(visibleDevices);
 
   const initialSelection = useMemo(() => readStoredSelection(), []);
@@ -469,7 +475,7 @@ export function ChannelList(props: ChannelPageProps) {
       return;
     }
     if (!canCreateAny) return;
-    if (groupedByDevice) {
+    if (hasMultipleDevices) {
       const firstWritable = devices.find(canCreateOnDevice);
       if (firstWritable) {
         setCreatingTargetNodeId(firstWritable.nodeId);
@@ -518,7 +524,7 @@ export function ChannelList(props: ChannelPageProps) {
       selectedConversationId={creatingTargetNodeId === undefined ? activeConversation?.conversationId : undefined}
       paneMode={effectivePaneMode}
       devices={visibleDevices}
-      allDevices={devices}
+      allDevices={configuredDevices}
       hiddenNodeIds={hiddenNodeIds}
       pinnedItems={pinnedItems}
       treeOrder={treeOrder}
@@ -602,7 +608,7 @@ export function ChannelList(props: ChannelPageProps) {
             </span>
             <div className="cxc-detail-header-identity">
               <h2 className="cxc-detail-title">{copy(locale, "create")}</h2>
-              {createDevice && groupedByDevice
+              {createDevice && hasMultipleDevices
                 ? <DetailDeviceIndicator node={createDevice} locale={locale} />
                 : null}
             </div>
@@ -643,7 +649,16 @@ export function ChannelList(props: ChannelPageProps) {
               onCreateActionsChange={setCreateActions}
               onCreated={created => {
                 setCreatingTargetNodeId(undefined);
-                if (created) setSelection(created);
+                if (created) {
+                  if (hiddenNodeIds.includes(created.nodeId)) {
+                    setHiddenNodeIds(current => {
+                      const next = current.filter(id => id !== created.nodeId);
+                      writeHiddenNodeIds(next);
+                      return next;
+                    });
+                  }
+                  setSelection(created);
+                }
                 refreshMesh();
               }}
               onCancel={() => {
